@@ -3065,6 +3065,9 @@ fn component_items(app: &SolveApp, id: u64, occurrence: Option<u64>) -> Vec<Item
         delete_selected(app, &mut v);
     }
     let mut organize = Vec::new();
+    if !several && let Some(item) = crate::timeline::history_scope_item(app, id) {
+        organize.push(item);
+    }
     if !several {
         organize.push(act("ui.newGroup", "New Group", "folder").with(json!({ "component": id })));
     }

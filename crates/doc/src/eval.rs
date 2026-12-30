@@ -13982,14 +13982,13 @@ impl Model {
         let mut stepper = CaptureStepper::new(doc, &vals);
         if let Some(stepper) = stepper.as_mut() {
             let mut resolved_joints = BTreeMap::new();
-            let marker = doc.marker.unwrap_or(usize::MAX);
             let mut prev_state = self.empty.clone();
             for (i, feat) in doc.features.iter().enumerate() {
                 if feat.id == id {
                     break;
                 }
                 stepper.flush_for_feature(feat, &prev_state);
-                if i < marker
+                if !doc.rolled_back(i)
                     && !feat.suppressed
                     && let Some(r) = self.results.get(i).filter(|r| r.id == feat.id && !r.skipped && r.error.is_none())
                 {
@@ -14174,7 +14173,6 @@ impl Model {
             if has_driven { evaluation_values_for_state(doc, 0, &self.empty, &param_defs, &driven_meta).0 } else { evaluation_values(doc).0 };
         let steps = ImportDigests::of(doc, &self.import_digests, self.heals());
         let constructions = construction_indices(doc);
-        let marker = doc.marker.unwrap_or(usize::MAX);
         let mut stepper = CaptureStepper::new(doc, &base_vals);
         let mut resolved_joints = BTreeMap::new();
         let mut prev_state = self.empty.clone();
@@ -14183,7 +14181,7 @@ impl Model {
                 if let Some(s) = stepper.as_mut() {
                     s.flush_for_feature(f, &prev_state);
                 }
-                if i < marker
+                if !doc.rolled_back(i)
                     && !f.suppressed
                     && let Some(r) = self.results.get(i).filter(|r| r.id == f.id && !r.skipped && r.error.is_none())
                 {
@@ -14206,10 +14204,10 @@ impl Model {
             let eval_doc: &Document = stepper.as_ref().map_or(doc, CaptureStepper::doc);
             let step_vals = has_driven.then(|| evaluation_values_for_state(eval_doc, i, &before, &param_defs, &driven_meta).0);
             let vals = step_vals.as_ref().unwrap_or(&base_vals);
-            prev_fp = chain_fingerprint(eval_doc, vals, f, prev_fp, i >= marker, &steps, Some(&before), &constructions, &components);
+            prev_fp = chain_fingerprint(eval_doc, vals, f, prev_fp, doc.rolled_back(i), &steps, Some(&before), &constructions, &components);
             if let Some(r) = self.results.get_mut(i).filter(|r| r.id == f.id) {
                 r.refingerprint(prev_fp, &mut self.import_layouts);
-                if i < marker && !f.suppressed && !r.skipped && r.error.is_none() {
+                if !doc.rolled_back(i) && !f.suppressed && !r.skipped && r.error.is_none() {
                     if let Some(s) = stepper.as_mut() {
                         s.advance(&mut resolved_joints, vals, f, &prev_state, &r.state);
                     }
@@ -14307,7 +14305,6 @@ impl Model {
         let steps = ImportDigests::of(doc, &self.import_digests, kernel::heals_tolerance_defects());
         let components = FeatureComponents::new(doc);
         let constructions = construction_indices(doc);
-        let marker = doc.marker.unwrap_or(usize::MAX);
         let mut prev = 0;
         // The model each feature starts from (which components the bodies it names are in).
         let mut state = self.empty.clone();
@@ -14320,13 +14317,13 @@ impl Model {
             let eval_doc: &Document = stepper.as_ref().map_or(doc, CaptureStepper::doc);
             let step_vals = has_driven.then(|| evaluation_values_for_state(eval_doc, i, &state, &param_defs, &driven_meta).0);
             let vals = step_vals.as_ref().unwrap_or(&base_vals);
-            prev = chain_fingerprint(eval_doc, vals, f, prev, i >= marker, &steps, Some(&state), &constructions, &components);
+            prev = chain_fingerprint(eval_doc, vals, f, prev, doc.rolled_back(i), &steps, Some(&state), &constructions, &components);
             let posed = !pose_only(f) || self.poses.get(&f.id) == Some(&placement_digest(eval_doc, f, Some(&state), &components));
             if !r.skipped {
                 let prev_state = state.clone();
                 state = r.state.clone();
                 if r.error.is_none()
-                    && i < marker
+                    && !doc.rolled_back(i)
                     && !f.suppressed
                     && let Some(s) = stepper.as_mut()
                 {
@@ -14781,7 +14778,7 @@ impl Model {
                 {
                     failed.insert(r.id, (r.name.clone(), e.clone()));
                 }
-                let rolled_back = i >= marker;
+                let rolled_back = doc.rolled_back(i);
                 // Retain at most one active result per rolled-back feature, even across several
                 // marker moves. Build the map anew so deleted features release their states too.
                 let rolled = rolled_results.remove(&f.id);
@@ -16751,11 +16748,11 @@ impl Model {
         // it ([`Model::refingerprint_from`]'s chain, over the states the results keep).
         let components = FeatureComponents::new(previous);
         let constructions = construction_indices(previous);
-        let marker = previous.marker.unwrap_or(usize::MAX);
         let (empty, mut prev) = (ModelState::default(), 0);
         let mut st = &empty;
         for (i, (r, f)) in self.results.iter().zip(&previous.features).enumerate() {
-            prev = chain_fingerprint(previous, &before, f, prev, i >= marker, &self.import_digests, Some(st), &constructions, &components);
+            prev =
+                chain_fingerprint(previous, &before, f, prev, previous.rolled_back(i), &self.import_digests, Some(st), &constructions, &components);
             if r.fingerprint != prev {
                 return false;
             }
@@ -16909,7 +16906,6 @@ impl Model {
             }
         };
         let constructions = construction_indices(doc);
-        let marker = doc.marker.unwrap_or(usize::MAX);
         let mut stepper = CaptureStepper::new(doc, &base_vals);
         let mut resolved_joints = BTreeMap::new();
         if stepper.is_some() {
@@ -16918,7 +16914,7 @@ impl Model {
                 if let Some(s) = stepper.as_mut() {
                     s.flush_for_feature(f, &prev_state);
                 }
-                if i < marker && !f.suppressed && !r.skipped && r.error.is_none() {
+                if !doc.rolled_back(i) && !f.suppressed && !r.skipped && r.error.is_none() {
                     if let Some(s) = stepper.as_mut() {
                         let step_vals = has_driven.then(|| evaluation_values_for_state(doc, i, &prev_state, &param_defs, &driven_meta).0);
                         let vals = step_vals.as_ref().unwrap_or(&*base_vals);
@@ -16940,12 +16936,12 @@ impl Model {
             let eval_doc: &Document = stepper.as_ref().map_or(doc, CaptureStepper::doc);
             let step_vals = has_driven.then(|| evaluation_values_for_state(eval_doc, i, &before, &param_defs, &driven_meta).0);
             let vals = step_vals.as_ref().unwrap_or(&*base_vals);
-            prev = chain_fingerprint(eval_doc, vals, f, prev, i >= marker, &self.import_digests, Some(&before), &constructions, &components);
+            prev = chain_fingerprint(eval_doc, vals, f, prev, doc.rolled_back(i), &self.import_digests, Some(&before), &constructions, &components);
             r.refingerprint(prev, &mut self.import_layouts);
             // (a captured position evaluates in a context of its own: its changes keep their keys)
             if matches!(f.kind, FeatureKind::Import { .. })
                 && stepper.is_none()
-                && i < marker
+                && !doc.rolled_back(i)
                 && !(f.suppressed || r.skipped || r.stale || r.unkept)
                 && r.error.is_none()
             {
@@ -16956,7 +16952,7 @@ impl Model {
             }
             let prev_state = before;
             before = r.state.clone();
-            if i < marker
+            if !doc.rolled_back(i)
                 && !f.suppressed
                 && !r.skipped
                 && r.error.is_none()
@@ -32888,7 +32884,6 @@ fn pattern_mats_in_parent<'a>(doc: &Document, feature_component: u64, src_parent
 /// copies it, and the others are still placed: the failed patterns are returned, each with its
 /// reason. An error is a design past its limits; `doc` is then partly placed, to be dropped.
 pub fn reconcile_component_patterns(doc: &mut Document, st: &ModelState) -> Result<Vec<(FeatureId, DocError)>> {
-    let marker = doc.marker.unwrap_or(doc.features.len());
     // The values the features are built with, as `pattern_matrices` reads them when the copies
     // are first placed: a bare number is in the design's unit (#8523).
     let vals = doc.evaluation_values();
@@ -32924,7 +32919,7 @@ pub fn reconcile_component_patterns(doc: &mut Document, st: &ModelState) -> Resu
         };
         plans.push(PlanEntry {
             feature_id: f.id,
-            inactive: f.suppressed || i >= marker,
+            inactive: f.suppressed || doc.rolled_back(i),
             kind,
             pattern: pattern.clone(),
             feature_component: f.component,

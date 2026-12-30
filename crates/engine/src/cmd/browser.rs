@@ -1961,8 +1961,7 @@ fn group_contents(s: &Session, keys: &[String], cmd: &str) -> Result<(Vec<String
                     groups.push(k);
                 }
             }
-            let live = s.doc.marker.unwrap_or(s.doc.features.len());
-            for f in s.doc.features.iter().take(live).filter(|f| f.component == component && matches!(f.kind, FeatureKind::Sketch { .. })) {
+            for f in s.doc.history_features().filter(|f| f.component == component && matches!(f.kind, FeatureKind::Sketch { .. })) {
                 push_item(Shown::Sketch(f.id));
             }
             continue;
@@ -4205,8 +4204,7 @@ fn apply_feature_body_renames(
     // A pattern's copies named after a source (`Block (2)`) take the source's new name while the
     // pattern is not built yet (#22761). A template names its copies itself (#23605), and a copy
     // another feature already names keeps its name.
-    let marker = s.doc.marker.unwrap_or(usize::MAX);
-    let unbuilt: HashSet<u64> = s.doc.features.iter().enumerate().filter(|(i, _)| *i >= marker).map(|(_, f)| f.id).collect();
+    let unbuilt: HashSet<u64> = s.doc.features.iter().enumerate().filter(|(i, _)| s.doc.rolled_back(*i)).map(|(_, f)| f.id).collect();
     let follows: Vec<(String, String, String)> = pairs
         .iter()
         .filter_map(|(old, target)| {
@@ -4900,8 +4898,12 @@ fn redefine_in_place(s: &mut Session, id: u64, p: &Value, cmd: &str, target: &Re
     let component = feature.component;
     let index = s.doc.feature_index(id).ok_or_else(|| bad(cmd, "sketch disappeared"))?;
     let marker = s.doc.marker;
+    let history_component = s.doc.history_component;
     let worked = super::working_features(s);
     let mut baseline = s.scratch();
+    if baseline.doc.individual_history && component != 0 {
+        baseline.doc_mut().history_component = Some(component);
+    }
     baseline.doc_mut().marker = Some(index + 1);
     baseline.refresh();
     let visible_geometry = baseline.model.state().sketch(id).map(|resolved| resolved.sketch.clone());
@@ -4909,7 +4911,11 @@ fn redefine_in_place(s: &mut Session, id: u64, p: &Value, cmd: &str, target: &Re
     let mut trial = s.scratch();
     trial.active_component = component;
     trial.active_occurrence_path = (!target.author_path.is_empty()).then(|| target.author_path.clone());
-    // A new attachment may only depend on geometry preceding this sketch.
+    // Keep the author's subsequent features out of the pick. In individual mode
+    // another component can still supply the face through its own history.
+    if trial.doc.individual_history && component != 0 {
+        trial.doc_mut().history_component = Some(component);
+    }
     trial.doc_mut().marker = Some(index);
     trial.refresh();
     let old_anchor = trial
@@ -4932,6 +4938,7 @@ fn redefine_in_place(s: &mut Session, id: u64, p: &Value, cmd: &str, target: &Re
         let mut plane = super::sketch::plane_ref_numbers_with(&trial, p, cmd, super::sketch::face::IndexMode::MayBeStale)?;
         if super::sketch::face::is_face(p) {
             super::sketch::face::capture_positions(&mut trial, &plane)?;
+            super::sketch::face::follow_individual_face(&trial.doc, &mut plane);
         }
         // Compare the destination in the author frame that the saved sketch will use.
         solidcraft_doc::capture_sketch_plane_placement(&trial.design_document(), &mut plane, component, &trial.active_component_frame())?;
@@ -5000,14 +5007,25 @@ fn redefine_in_place(s: &mut Session, id: u64, p: &Value, cmd: &str, target: &Re
     }
     // An offset is an input of the sketch, named as when the sketch is made at one.
     trial.doc_mut().name_feature_inputs(id);
-    trial.doc_mut().marker = Some(index + 1);
+    trial.doc_mut().history_component = history_component;
+    trial.doc_mut().marker = marker;
+    if trial.doc.individual_history && super::sketch::face::is_face(p) {
+        super::edit::order_individual_sketch(&mut trial, id)?;
+    }
+    let updated_marker = trial.doc.marker;
+    let updated_index = trial.doc.feature_index(id).ok_or_else(|| bad(cmd, "sketch disappeared"))?;
+    if trial.doc.individual_history && component != 0 {
+        trial.doc_mut().history_component = Some(component);
+    }
+    trial.doc_mut().marker = Some(updated_index + 1);
     trial.refresh();
     if let Some(error) = trial.model.result(id).and_then(|result| result.error.as_ref())
         && !only_lost_before(&baseline.model, &trial, id)
     {
         return Err(bad(cmd, error.clone()));
     }
-    trial.doc_mut().marker = marker;
+    trial.doc_mut().history_component = history_component;
+    trial.doc_mut().marker = updated_marker;
     trial.refresh();
     // The session evaluates the design after the command, so the trial's model is asked (#42977).
     let failing = super::newly_failing_features(&trial, &worked);

@@ -690,14 +690,13 @@ impl Document {
         if driven.len() < 2 {
             return;
         }
-        let limit = self.marker.unwrap_or(self.features.len()).min(self.features.len());
         // Whether `other` holds or asks for `base`, as a body's name or a kept body's.
         let names_of = |other: &crate::Feature, base: &str| other.body_names.iter().chain(&other.kept_names).any(|n| n == base);
         let requests = |other: &crate::Feature, base: &str| other.requested_body_names.iter().chain(&other.requested_kept_names).any(|n| n == base);
         let mut claimed = BTreeSet::new();
         // Per feature: whether the names are the kept bodies', and the names restored.
         let mut updates: Vec<(u64, bool, Vec<String>)> = Vec::new();
-        for feature in self.features.iter().take(limit) {
+        for feature in self.history_features() {
             if feature.suppressed || !driven.contains(&feature.id) || matches!(feature.kind, crate::FeatureKind::Import { .. }) {
                 continue;
             }
@@ -728,8 +727,7 @@ impl Document {
                     if !has_suppressed_peer {
                         continue;
                     }
-                    let taken_by_active =
-                        self.features.iter().take(limit).any(|other| other.id != feature.id && !other.suppressed && names_of(other, base));
+                    let taken_by_active = self.history_features().any(|other| other.id != feature.id && !other.suppressed && names_of(other, base));
                     if taken_by_active {
                         continue;
                     }

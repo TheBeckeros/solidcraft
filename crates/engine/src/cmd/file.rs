@@ -6363,8 +6363,7 @@ fn cosmetic_threads(s: &Session, which: &crate::schema::file::ModelThreads) -> R
         _ => None,
     };
     // Features the export builds: not suppressed and before the history marker.
-    let end = s.doc.marker.unwrap_or(s.doc.features.len());
-    let features = || s.doc.features.iter().take(end).filter(|f| !f.suppressed);
+    let features = || s.doc.history_features().filter(|f| !f.suppressed);
     let mut out: Vec<(u64, String)> = Vec::new();
     let mut add = |id: u64, name: &str| {
         if !out.iter().any(|(seen, _)| *seen == id) {
@@ -6387,7 +6386,7 @@ fn cosmetic_threads(s: &Session, which: &crate::schema::file::ModelThreads) -> R
                     return Err(bad("file.export", format!("`model_threads`: no feature is named {name}")));
                 }
                 for (index, f) in named {
-                    let built = index < end && !f.suppressed;
+                    let built = !s.doc.rolled_back(index) && !f.suppressed;
                     match thread(&f.kind) {
                         Some(false) if built => add(f.id, &f.name),
                         Some(_) => {}

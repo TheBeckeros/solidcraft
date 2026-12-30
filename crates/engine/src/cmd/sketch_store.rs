@@ -96,8 +96,12 @@ pub(super) fn update<T>(s: &mut Session, id: u64, f: impl FnOnce(&Session, &Docu
     let mut doc = (*s.doc).clone();
     let mut sk = read(&doc, id)?.clone();
     let out = f(s, &doc, &mut sk)?;
+    let check_sources = doc.individual_history && !sk.links.is_empty() && sk.links != read(&doc, id)?.links;
     write(&mut doc, id, sk)?;
     s.set_doc(doc);
+    if check_sources {
+        super::edit::order_individual_sketch(s, id)?;
+    }
     Ok(out)
 }
 

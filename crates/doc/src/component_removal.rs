@@ -45,14 +45,15 @@ impl Document {
 
     /// The joints held from a Capture Position marker at or after the history marker.
     pub fn joints_waiting_for_marker(&self) -> Vec<u64> {
-        let Some(marker) = self.marker else { return Vec::new() };
+        let Some(_) = self.marker else { return Vec::new() };
         self.assembly
             .joints
             .iter()
             .filter(|j| !j.suppressed)
             .filter(|j| {
                 j.starts_at.and_then(|m| self.feature_index(m)).is_some_and(|at| {
-                    at >= marker && self.features.get(at).is_some_and(|f| !f.suppressed && matches!(f.kind, FeatureKind::CapturePosition { .. }))
+                    self.rolled_back(at)
+                        && self.features.get(at).is_some_and(|f| !f.suppressed && matches!(f.kind, FeatureKind::CapturePosition { .. }))
                 })
             })
             .map(|j| j.id)
@@ -285,6 +286,10 @@ impl Document {
                 kept_up.insert(c.id, up);
             }
         }
+        if self.history_component.is_some_and(|c| removed_components.contains(&c)) {
+            self.select_history(None);
+        }
+        self.history_positions.retain(|c, _| !removed_components.contains(c));
         self.components.retain(|c| !removed_components.contains(&c.id));
         self.identification.assemblies.retain(|id, _| !removed_components.contains(id));
         for c in self.components.iter_mut() {

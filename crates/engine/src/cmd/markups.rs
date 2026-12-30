@@ -665,7 +665,7 @@ pub(super) fn hidden_why(s: &Session, features: &[u64], config: Option<&str>, wh
         let i = doc.feature_index(*id)?;
         let f = doc.features.get(i)?;
         if out.is_none() {
-            if doc.marker.is_some_and(|m| i >= m) {
+            if doc.rolled_back(i) {
                 out = Some(format!("{what} is past the history marker (made by `{}`)", f.name));
             } else if f.suppressed {
                 out = Some(format!("{what} is made by `{}`, which is suppressed", f.name));

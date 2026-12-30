@@ -731,6 +731,19 @@ pub struct TimelineRenameResult {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MarkerKeys {
+    /// Select independent part cursors, or restore traditional global history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub individual_history: Option<bool>,
+    /// Number of completed steps of the active part only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_position: Option<usize>,
+    /// Move the remaining local steps to the global end before adding linked features.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_external: Option<bool>,
+    /// Switch to this component's own history. Zero restores the design history.
+    /// Without a position, resume the selected history at its previous cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_component: Option<u64>,
     /// Put the marker right after this feature, by id or name. Not with `position`; `null` is
     /// refused.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]

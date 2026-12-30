@@ -47,6 +47,93 @@ fn exact_selected_base_follows_height_and_never_retargets_control() {
     assert!(reopened.model.result(sketch).unwrap().error.is_some());
 }
 #[test]
+fn individual_face_sketch_follows_a_later_part_and_keeps_its_local_next_step() {
+    let mut s = Session::default();
+    let author = run(&mut s, "component.create", json!({"name":"Author","parent":0}));
+    let tail = run(&mut s, "solid.box", json!({"length":4,"width":4,"height":3,"body_name":"AuthorTail","name":"AuthorNext"}));
+    let source = run(&mut s, "component.create", json!({"name":"Source","parent":0}));
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Base","name":"SourceBox"}));
+    run(&mut s, "timeline.roll_to", json!({"individual_history":true}));
+    run(&mut s, "component.activate", json!({"component":author["component"]}));
+    run(&mut s, "timeline.roll_to", json!({"part_position":0}));
+
+    let mut pick = top_pick(&s, "Base");
+    pick["path"] = json!([source["occurrence"]]);
+    let made = run(&mut s, "sketch.create", json!({"name":"Attached","plane":pick,"project_edges":true}));
+    let id = made["sketch"].as_u64().unwrap();
+    assert!(made["projected"].is_string());
+    let solidcraft_doc::FeatureKind::Sketch { plane, .. } = &s.doc.feature(id).unwrap().kind else { panic!("expected sketch") };
+    assert!(super::anchor(plane).unwrap().placement.is_none());
+    assert_eq!(s.doc.individual_steps(author["component"].as_u64().unwrap()), vec![id, tail["feature"].as_u64().unwrap()]);
+    assert!(s.model.state().body("AuthorTail").is_none());
+    assert!(s.model.state().body("Base").is_some());
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "component.activate", json!({"component":0}));
+    run(&mut s, "occurrence.move", json!({"occurrence":source["occurrence"],"translate":[20,0,7]}));
+
+    let check = |s: &mut Session, height: f64| {
+        let info = run(s, "sketch.inspect", json!({"sketch":id}));
+        let z = info["world_plane"]["origin"][2].as_f64().unwrap();
+        assert!((z - height).abs() < 1e-6, "world plane height was {z}");
+        assert_eq!(info["curves"].as_array().unwrap().len(), 4);
+        assert!(info["failing"].as_array().unwrap().is_empty());
+    };
+    check(&mut s, 17.0);
+    check(&mut Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap()), 17.0);
+    run(&mut s, "occurrence.move", json!({"occurrence":source["occurrence"],"translate":[0,0,3],"capture":false}));
+    run(&mut s, "component.capture_position", json!({}));
+    check(&mut s, 20.0);
+    check(&mut Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap()), 20.0);
+}
+
+#[test]
+fn individual_face_reprojection_reads_the_moved_plane_once() {
+    let mut s = Session::default();
+    let author = run(&mut s, "component.create", json!({"name":"Author","parent":0}));
+    let source = run(&mut s, "component.create", json!({"name":"Source","parent":0,"grounded":false}));
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Base"}));
+    run(&mut s, "timeline.roll_to", json!({"individual_history":true}));
+    run(&mut s, "component.activate", json!({"component":author["component"]}));
+    let pick = top_pick(&s, "Base");
+    run(&mut s, "sketch.create", json!({"name":"Attached","plane":pick,"project_edges":false}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "component.activate", json!({"component":0}));
+    run(&mut s, "occurrence.move", json!({"occurrence":source["occurrence"],"translate":[20,0,7]}));
+    run(&mut s, "component.activate", json!({"component":author["component"]}));
+    run(&mut s, "sketch.edit", json!({"sketch":"Attached"}));
+    run(
+        &mut s,
+        "sketch.project",
+        json!({
+            "refs":[{"body":"Base","path":[source["occurrence"]],"vertex":[30,10,17]}],
+            "projection_link":false
+        }),
+    );
+    run(&mut s, "sketch.finish", json!({}));
+    let info = run(&mut s, "sketch.inspect", json!({"sketch":"Attached"}));
+    let point = info["points"].as_array().unwrap().iter().find(|p| p["id"] != "origin").unwrap();
+    for (axis, expected) in [30.0, 10.0, 17.0].into_iter().enumerate() {
+        assert!((point["world"][axis].as_f64().unwrap() - expected).abs() < 1e-6, "{point}");
+    }
+}
+
+#[test]
+fn global_face_sketch_keeps_its_captured_placement() {
+    let mut s = Session::default();
+    let source = run(&mut s, "component.create", json!({"name":"Source","parent":0,"grounded":false}));
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Base"}));
+    run(&mut s, "component.create", json!({"name":"Author","parent":0}));
+    let pick = top_pick(&s, "Base");
+    let id = run(&mut s, "sketch.create", json!({"plane":pick,"project_edges":false}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "component.activate", json!({"component":0}));
+    run(&mut s, "occurrence.move", json!({"occurrence":source["occurrence"],"translate":[20,0,7]}));
+    let info = run(&mut s, "sketch.inspect", json!({"sketch":id}));
+    let z = info["world_plane"]["origin"][2].as_f64().unwrap();
+    assert!((z - 10.0).abs() < 1e-6, "world plane height was {z}");
+}
+
+#[test]
 fn explicit_rebind_preserves_geometry_dimensions_context_and_one_undo() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Base","name":"BaseFeature"}));

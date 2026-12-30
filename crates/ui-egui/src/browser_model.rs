@@ -99,7 +99,7 @@ impl Model {
             if !matches!(feature.kind, FeatureKind::Sketch { .. }) {
                 features.entry(feature.component).or_default().push(i);
             }
-            if session.doc.marker.is_some_and(|marker| i >= marker) {
+            if session.doc.rolled_back(i) {
                 continue;
             }
             let index = match feature.kind {

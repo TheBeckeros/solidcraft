@@ -1231,8 +1231,8 @@ fn feature_row_body(
     let error = result.and_then(|result| result.error.clone());
     let warning = result.and_then(crate::timeline::warning_text);
     let rolled = match row_kind {
-        RowKind::Reference { parent } => parent >= marker,
-        RowKind::Own | RowKind::Nested => index >= marker,
+        RowKind::Reference { parent } => app.session.doc.rolled_back(parent),
+        RowKind::Own | RowKind::Nested => app.session.doc.rolled_back(index),
     };
     let selected = rows.selected.contains(&id);
     // Folder and sketch-pattern disclosure targets retain their original handles. Listing sketches

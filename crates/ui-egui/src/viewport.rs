@@ -2092,7 +2092,7 @@ fn sketch_host_names(app: &SolveApp) -> std::sync::Arc<std::collections::HashSet
         let open = editing == Some(id);
         // A finished sketch past the history marker is not drawn. Lighting its body would leave
         // that body solid with nothing on it. Moving the marker forward builds the sketch again.
-        let before_marker = s.doc.marker.is_none_or(|marker| index < marker);
+        let before_marker = !s.doc.rolled_back(index);
         let shown_in_work =
             s.active_component != 0 && s.doc.component_within(component, s.active_component) && solidcraft_engine::view::sketch_shown(s, id);
         if !open && (!before_marker || !shown_in_work) {

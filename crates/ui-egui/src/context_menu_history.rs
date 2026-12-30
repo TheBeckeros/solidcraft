@@ -24,6 +24,15 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
                 app.set_status(e, true);
             }
         }
+        "ui.historyScope" => {
+            if let Some(enabled) = p["individual_history"].as_bool() {
+                if app.close_editor_for_history().is_ok() {
+                    let _ = app.run_heavy("timeline.roll_to", serde_json::json!({"individual_history":enabled}));
+                }
+            } else if let Some(owner) = p["history_component"].as_u64() {
+                crate::timeline_scope::select_history(app, owner);
+            }
+        }
         "ui.historyTransport" => {
             if let Some(control) = crate::ui_kit::HistoryTransport::WITH_PLAY.into_iter().find(|c| Some(c.id()) == p["control"].as_str()) {
                 crate::timeline::run_transport(app, control);

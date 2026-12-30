@@ -1375,12 +1375,11 @@ impl Document {
         if self.occurrences.is_empty() {
             return std::collections::BTreeSet::new();
         }
-        let marker = self.marker.unwrap_or(self.features.len());
         let mut inactive: std::collections::BTreeSet<_> = self
             .features
             .iter()
             .enumerate()
-            .filter(|(index, feature)| *index >= marker || feature.suppressed)
+            .filter(|(index, feature)| self.rolled_back(*index) || feature.suppressed)
             .filter_map(|(_, feature)| match &feature.kind {
                 crate::FeatureKind::Pattern { occurrences, .. } => Some(occurrences),
                 _ => None,
@@ -1553,7 +1552,6 @@ impl Document {
         if self.occurrences.is_empty() {
             return std::collections::BTreeMap::new();
         }
-        let marker = self.marker.unwrap_or(self.features.len());
         let mut by_id = std::collections::HashMap::with_capacity(self.occurrences.len());
         let mut first_of = std::collections::HashMap::new();
         for o in &self.occurrences {
@@ -1578,7 +1576,7 @@ impl Document {
             if lost.contains(&true) || features.iter().any(|f| stopped.contains(&f.0)) {
                 stopped.insert(feature.id);
             }
-            if index >= marker || feature.suppressed || (components.is_empty() && stopped.contains(&feature.id)) {
+            if self.rolled_back(index) || feature.suppressed || (components.is_empty() && stopped.contains(&feature.id)) {
                 continue;
             }
             if !self.is_component_pattern(feature.id) {
@@ -2558,9 +2556,8 @@ impl Document {
             }
         }
         let mut joints = std::collections::BTreeMap::new();
-        let marker = working.marker.unwrap_or(usize::MAX);
         for (i, f) in self.features.iter().enumerate() {
-            if i >= marker || f.suppressed {
+            if working.rolled_back(i) || f.suppressed {
                 continue;
             }
             if let FeatureKind::CapturePosition { moves, joints: step_joints } = &f.kind {

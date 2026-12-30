@@ -731,6 +731,7 @@ pub(super) fn new_component(s: &mut Session, p: &Value) -> Result<Value> {
         s.active_component = id;
         s.active_occurrence_path = Some(path);
     }
+    follow_part_history(s);
     let name = s.doc.components.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
     let occ = s.doc.occurrence_of(id);
     reply(CreateResult {
@@ -773,6 +774,13 @@ fn finish_edit(_s: &mut Session, _p: &Value) -> Result<Value> {
 
 /// `component.activate`: makes a component the active one, which new sketches and features go
 /// into, with the exact placement to author in when `occurrence` or `path` names one.
+fn follow_part_history(s: &mut Session) {
+    if s.doc.individual_history {
+        let owner = s.active_component;
+        s.doc_mut().select_history((owner != 0).then_some(owner));
+    }
+}
+
 fn activate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = component(s, p, "component", "component.activate")?;
     if s.doc.components.iter().any(|c| c.id == id && c.metadata.is_virtual()) {
@@ -796,6 +804,7 @@ fn activate(s: &mut Session, p: &Value) -> Result<Value> {
     s.active_component = id;
     s.active_occurrence_path = path;
     s.settle_active_placement();
+    follow_part_history(s);
     s.revision += 1;
     reply(ActivateResult { active: id, param_warnings: Vec::new() })
 }
@@ -813,6 +822,7 @@ fn activate_parent(s: &mut Session, _p: &Value) -> Result<Value> {
     let parent = s.doc.path_placement(&path).map_or(0, |(component, _)| component);
     s.active_component = parent;
     s.active_occurrence_path = (!path.is_empty()).then_some(path);
+    follow_part_history(s);
     s.revision += 1;
     reply(ActivateResult { active: parent, param_warnings: Vec::new() })
 }
@@ -2341,6 +2351,29 @@ fn capture(s: &mut Session, p: &Value) -> Result<Value> {
     let (vals, _) = s.doc.param_values();
     let mut captured_moves: Vec<CapturedOccurrenceMove> =
         s.pending_move_records.iter().filter(|r| uncaptured.contains_key(&r.occurrence)).map(|r| r.step.clone()).collect();
+    // A confirmed drag of a free part is an assembly placement in individual history.
+    // Appending a capture after a linked sketch would replay it in the old frame.
+    // Preserve named, parametric, joint-driven and already sequenced captures.
+    if s.doc.individual_history
+        && feature_name.is_none()
+        && !uncaptured.is_empty()
+        && s.doc.assembly.joints.is_empty()
+        && !s.doc.has_capture_position_timeline()
+        && captured_moves
+            .iter()
+            .all(|m| m.translate.iter().chain(m.origin.iter().flatten()).chain(&m.angle).all(|x| solidcraft_doc::expr::is_literal(x.as_str())))
+        && s.doc.occurrences.iter().filter(|o| uncaptured.contains_key(&o.id)).all(|o| o.expressed_moves.is_empty() && o.base_transform.is_none())
+    {
+        for o in &mut s.doc_mut().occurrences {
+            if let Some(&next) = uncaptured.get(&o.id) {
+                o.transform = next;
+            }
+        }
+        s.pending_moves.retain(|id, _| !uncaptured.contains_key(id));
+        s.pending_move_records.retain(|r| !uncaptured.contains_key(&r.occurrence));
+        s.revision += 1;
+        return reply(CapturePositionResult { captured: uncaptured.len(), joints: 0, feature: None, param_warnings: Vec::new() });
+    }
     let close = |a: &Mat, b: &Mat| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() <= 1e-6);
     let fast_ok = s.doc.compute_capture_position_step(&vals, &captured_moves).ok().is_some_and(|updates| {
         let step_ok: BTreeMap<u64, Mat> = updates.into_iter().filter_map(|(idx, mat)| s.doc.occurrences.get(idx).map(|o| (o.id, mat))).collect();

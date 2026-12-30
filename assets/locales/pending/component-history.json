@@ -1,0 +1,71 @@
+{
+  "ar": {
+    "ui.history_global_mode": "السجل العام",
+    "ui.history_local": "محلي · {name}",
+    "ui.history_use_component": "استخدام سجل {name}",
+    "ui.history_use_design": "استخدام السجل العام",
+    "ui.history_individual": "سجل مستقل لكل مكوّن"
+  },
+  "cs": {
+    "ui.history_global_mode": "Globální historie",
+    "ui.history_local": "Díl · {name}",
+    "ui.history_use_component": "Použít historii dílu {name}",
+    "ui.history_use_design": "Použít globální historii",
+    "ui.history_link_target": "Vazba na cíl",
+    "ui.history_target_tip": "Vypnutím uložíte pevnou vzdálenost podle výšky výběru. Použijte jeden směr ze skici a nulové odsazení.",
+    "ui.history_project_tip": "Zapnuto sleduje dostupný zdroj. Pro hrany pozdějších dílů vypněte vazbu a pořiďte jednorázovou kopii.",
+    "ui.history_individual": "Samostatná historie dílů"
+  },
+  "de": {
+    "ui.history_global_mode": "Globaler Verlauf",
+    "ui.history_local": "Lokal · {name}",
+    "ui.history_use_component": "Verlauf von {name} verwenden",
+    "ui.history_use_design": "Globalen Verlauf verwenden",
+    "ui.history_individual": "Eigener Verlauf je Komponente"
+  },
+  "en": {
+    "ui.history_global_mode": "Global history",
+    "ui.history_local": "Local · {name}",
+    "ui.history_use_component": "Use history of {name}",
+    "ui.history_use_design": "Use global history",
+    "ui.history_link_target": "Link target",
+    "ui.history_target_tip": "Off saves a fixed distance at the picked height. Use a single sketch profile direction and zero offsets.",
+    "ui.history_project_tip": "Keep a link to an available source. Turn off to copy an edge from a later part once.",
+    "ui.history_individual": "Individual part histories"
+  },
+  "he": {
+    "ui.history_global_mode": "היסטוריה כללית",
+    "ui.history_local": "מקומי · {name}",
+    "ui.history_use_component": "שימוש בהיסטוריה של {name}",
+    "ui.history_use_design": "שימוש בהיסטוריה הכללית",
+    "ui.history_individual": "היסטוריה נפרדת לכל רכיב"
+  },
+  "ja": {
+    "ui.history_global_mode": "全体の履歴",
+    "ui.history_local": "ローカル · {name}",
+    "ui.history_use_component": "{name} の履歴を使用",
+    "ui.history_use_design": "全体の履歴を使用",
+    "ui.history_individual": "部品別の履歴"
+  },
+  "ko": {
+    "ui.history_global_mode": "전체 기록",
+    "ui.history_local": "로컬 · {name}",
+    "ui.history_use_component": "{name} 기록 사용",
+    "ui.history_use_design": "전체 기록 사용",
+    "ui.history_individual": "부품별 기록"
+  },
+  "vi": {
+    "ui.history_global_mode": "Lịch sử chung",
+    "ui.history_local": "Cục bộ · {name}",
+    "ui.history_use_component": "Dùng lịch sử của {name}",
+    "ui.history_use_design": "Dùng lịch sử chung",
+    "ui.history_individual": "Lịch sử riêng từng chi tiết"
+  },
+  "zh": {
+    "ui.history_global_mode": "全局历史记录",
+    "ui.history_local": "局部 · {name}",
+    "ui.history_use_component": "使用 {name} 的历史记录",
+    "ui.history_use_design": "使用全局历史记录",
+    "ui.history_individual": "独立零件历史"
+  }
+}

@@ -147,7 +147,17 @@ impl RowPlan {
             })
             .collect();
         let hides = !app.tree.history_show_hidden && doc.components.iter().any(|c| c.history_hidden);
-        let hidden: Vec<bool> = doc.features.iter().map(|feature| hides && doc.component_history_hidden(feature.component)).collect();
+        let hidden: Vec<bool> = doc
+            .features
+            .iter()
+            .map(|feature| {
+                if doc.individual_history {
+                    Some(feature.component) != doc.history_component
+                } else {
+                    hides && doc.component_history_hidden(feature.component)
+                }
+            })
+            .collect();
         let groups = doc.timeline_groups.clone();
         let rows = if under_feature {
             let listed: Vec<HistoryFeature> = doc

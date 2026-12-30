@@ -250,6 +250,215 @@ fn marker_commands_refuse_feature_and_position_together() {
 /// The History bar's Back and Forward controls are click-only, so they carry no key. The same
 /// steps are commands, which is what the shortcut editor binds: one feature at a time, staying at
 /// either end of the history, and taking no parameters.
+fn component_history_fixture() -> (Session, u64, u64) {
+    let mut s = Session::default();
+    let mut ids = Vec::new();
+    for (name, x) in [("A", 0), ("B", 20), ("C", 40), ("D", 60), ("E", 80)] {
+        run(&mut s, "component.activate", json!({"component": 0}));
+        run(&mut s, "component.create", json!({"name": name}));
+        ids.push(s.active_component);
+        run(
+            &mut s,
+            "solid.box",
+            json!({"name": format!("Base{name}"), "corner":[x,0,0], "length":10, "width":10, "height":10, "operation":"new_body"}),
+        );
+    }
+    run(&mut s, "component.activate", json!({"component": ids[0]}));
+    run(&mut s, "solid.box", json!({"name":"Top", "corner":[0,0,20], "length":5, "width":5, "height":5, "operation":"new_body"}));
+    (s, ids[0], ids[1])
+}
+
+#[test]
+fn component_history_keeps_later_siblings_and_restores_each_cursor() {
+    let (mut s, a, b) = component_history_fixture();
+    let untouched = s.doc.to_json();
+    assert!(!untouched.contains("history_component"));
+    assert!(!untouched.contains("history_positions"));
+    run(&mut s, "timeline.roll_to", json!({"position":1}));
+    assert_eq!(s.model.state().bodies.len(), 1);
+    run(&mut s, "timeline.roll_to", json!({"history_component":a, "position":0}));
+    assert_eq!(s.model.state().bodies.len(), 4);
+    for f in &s.doc.features[1..5] {
+        assert!(s.model.state().body(&f.body_names[0]).is_some());
+        assert!(!s.model.result(f.id).unwrap().skipped);
+    }
+    run(&mut s, "timeline.step_forward", json!({}));
+    assert_eq!(s.doc.marker, Some(5));
+    assert_eq!(s.model.state().bodies.len(), 5);
+    run(&mut s, "timeline.roll_to", json!({"history_component":b}));
+    assert_eq!(s.model.state().bodies.len(), 6);
+    run(&mut s, "timeline.step_back", json!({}));
+    assert_eq!(s.doc.marker, Some(1));
+    assert_eq!(s.model.state().bodies.len(), 5);
+    let mut s = Session::opened_at(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap(), None, None);
+    assert_eq!(s.doc.history_component, Some(b));
+    assert_eq!(s.model.state().bodies.len(), 5);
+    run(&mut s, "timeline.roll_to", json!({"history_component":a}));
+    assert_eq!(s.doc.marker, Some(5));
+    run(&mut s, "timeline.roll_to", json!({"history_component":0}));
+    assert_eq!(s.doc.marker, Some(1));
+    assert_eq!(s.model.state().bodies.len(), 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.history_component, Some(a));
+    assert_eq!(s.model.state().bodies.len(), 5);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.model.state().bodies.len(), 1);
+}
+
+#[test]
+fn individual_history_reopens_at_root_and_preserves_anchors() {
+    let dir = tempfile::tempdir().unwrap();
+    for cache in [true, false] {
+        let (mut s, a, b) = component_history_fixture();
+        run(&mut s, "component.activate", json!({"component":0}));
+        run(&mut s, "timeline.roll_to", json!({"individual_history":true}));
+        assert!(s.execute("timeline.roll_to_start", &json!({})).is_err());
+        assert!(s.execute("timeline.step_back", &json!({})).is_err());
+        run(&mut s, "component.activate", json!({"component":b}));
+        assert_eq!(s.doc.history_component, Some(b));
+        assert!(s.execute("timeline.roll_to", &json!({"prepare_external":true})).is_err());
+        assert!(s.execute("timeline.roll_to", &json!({"part_position":2})).is_err());
+        run(&mut s, "timeline.roll_to", json!({"part_position":0}));
+        assert_eq!(s.model.state().bodies.len(), 5);
+        assert!(s.model.results[1].skipped);
+        run(&mut s, "component.activate", json!({"component":a}));
+        run(&mut s, "timeline.roll_to", json!({"part_position":1}));
+        assert!(s.model.results[5].skipped);
+        assert!(!s.model.results[1].skipped);
+        let path = dir.path().join(format!("individual-{cache}.sc"));
+        run(&mut s, "file.save_as", json!({"path":path,"cache":cache}));
+        let mut back = Session::default();
+        run(&mut back, "doc.open", json!({"path":path}));
+        assert!(back.doc.individual_history);
+        assert_eq!(back.doc.history_component, None);
+        assert_eq!(back.doc.marker, None);
+        assert_eq!(back.model.state().bodies.len(), 6);
+        run(&mut back, "component.activate", json!({"component":b}));
+        assert_eq!(back.doc.marker, Some(1));
+        assert_eq!(back.model.state().bodies.len(), 5);
+        run(&mut back, "component.activate", json!({"component":0}));
+        assert_eq!(back.model.state().bodies.len(), 6);
+        run(&mut back, "timeline.roll_to", json!({"individual_history":false}));
+        run(&mut back, "timeline.roll_to", json!({"position":1}));
+        assert_eq!(back.model.state().bodies.len(), 1);
+    }
+}
+
+#[test]
+fn individual_history_undo_and_redo_keep_the_active_part_after_switching() {
+    let (mut s, a, b) = component_history_fixture();
+    run(&mut s, "timeline.roll_to", json!({"individual_history":true}));
+    run(&mut s, "component.activate", json!({"component":b}));
+    run(&mut s, "timeline.roll_to", json!({"part_position":0}));
+    run(&mut s, "component.activate", json!({"component":a}));
+    run(&mut s, "timeline.roll_to", json!({"part_position":1}));
+    run(&mut s, "component.activate", json!({"component":b}));
+
+    let base_b = s.doc.find_feature("BaseB").unwrap().id;
+    let top_a = s.doc.find_feature("Top").unwrap().id;
+    for (command, parks_a) in [("edit.undo", false), ("edit.redo", true)] {
+        run(&mut s, command, json!({}));
+        assert_eq!(s.active_component, b);
+        assert_eq!(s.doc.history_component, Some(b));
+        assert_eq!(s.doc.marker, s.doc.feature_index(base_b));
+        assert!(s.model.result(base_b).unwrap().skipped);
+        assert!(!s.model.result(top_a).unwrap().skipped);
+        assert_eq!(s.doc.history_positions.get(&a), parks_a.then_some(&top_a));
+    }
+
+    run(&mut s, "timeline.roll_to", json!({"part_position":1}));
+    assert!(!s.model.result(base_b).unwrap().skipped);
+    run(&mut s, "component.activate", json!({"component":a}));
+    assert!(s.model.result(top_a).unwrap().skipped);
+}
+
+#[test]
+fn preparing_external_history_refuses_to_move_a_source_past_its_consumer() {
+    let (mut s, a, b) = component_history_fixture();
+    run(&mut s, "component.activate", json!({"component":b}));
+    run(&mut s, "sketch.create", json!({"name":"Needs A","plane":"XY"}));
+    run(&mut s, "sketch.project", json!({"refs":[{"body":"Body1","edge":[5,0,10]}]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "component.activate", json!({"component":a}));
+    run(&mut s, "timeline.roll_to", json!({"history_component":a,"position":0}));
+    let original = s.doc.clone();
+    let undo = s.undo.len();
+    let error = s.execute("timeline.roll_to", &json!({"prepare_external":true})).unwrap_err();
+    assert!(error.to_string().contains("reordering"), "{error}");
+    assert_eq!(s.doc, original);
+    assert_eq!(s.undo.len(), undo);
+}
+
+#[test]
+fn component_history_edit_and_insert_preserve_sibling_ids_and_parked_position() {
+    let (mut s, a, b) = component_history_fixture();
+    let sibling = s.doc.features[1].id;
+    run(&mut s, "timeline.roll_to", json!({"history_component":b,"position":1}));
+    run(&mut s, "timeline.roll_to", json!({"history_component":a,"position":0}));
+    run(&mut s, "solid.box", json!({"name":"Extra","corner":[0,0,40],"length":3,"width":3,"height":3,"operation":"new_body"}));
+    assert_eq!(s.doc.marker, Some(1));
+    assert_eq!(s.model.state().bodies.len(), 5);
+    run(&mut s, "timeline.roll_to_end", json!({}));
+    run(&mut s, "timeline.edit", json!({"feature":"BaseA","set":{"height":"12"}}));
+    assert_eq!(s.model.state().bodies.len(), 7);
+    run(&mut s, "timeline.roll_to", json!({"history_component":b}));
+    assert_eq!(s.doc.marker, s.doc.feature_index(sibling));
+    assert!(s.model.result(sibling).unwrap().skipped);
+    assert_eq!(s.model.state().bodies.len(), 6);
+    let before = s.doc.clone();
+    assert!(s.execute("timeline.roll_to", &json!({"history_component":999999})).is_err());
+    assert_eq!(s.doc, before);
+}
+
+#[test]
+fn component_history_single_file_reopens_with_and_without_saved_model() {
+    let dir = tempfile::tempdir().unwrap();
+    for cache in [true, false] {
+        let (mut s, a, b) = component_history_fixture();
+        run(&mut s, "timeline.roll_to", json!({"history_component":b,"position":1}));
+        run(&mut s, "timeline.roll_to", json!({"history_component":a,"position":0}));
+        let path = dir.path().join(format!("assembly-{cache}.sc"));
+        run(&mut s, "file.save_as", json!({"path":path,"cache":cache}));
+        let mut back = Session::default();
+        run(&mut back, "doc.open", json!({"path":path}));
+        assert_eq!(back.doc.history_component, Some(a));
+        assert_eq!(back.doc.marker, Some(0));
+        assert_eq!(back.model.state().bodies.len(), 4);
+        run(&mut back, "timeline.roll_to", json!({"history_component":b}));
+        assert_eq!(back.doc.marker, Some(1));
+        assert_eq!(back.model.state().bodies.len(), 5);
+        run(&mut back, "timeline.roll_to", json!({"history_component":0}));
+        assert_eq!(back.model.state().bodies.len(), 6);
+        assert!(back.model.results.iter().all(|r| r.error.is_none()));
+    }
+}
+
+#[test]
+fn component_history_sketch_edit_restores_only_the_edited_part() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name":"Left"}));
+    let a = s.active_component;
+    run(&mut s, "sketch.create", json!({"plane":"XY","name":"Outline"}));
+    run(&mut s, "sketch.line", json!({"points":[[0,0],[10,0],[10,10],[0,10]],"closed":true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance":10}));
+    run(&mut s, "component.activate", json!({"component":0}));
+    run(&mut s, "component.create", json!({"name":"Right"}));
+    run(&mut s, "solid.box", json!({"corner":[20,0,0],"length":5,"width":5,"height":5,"operation":"new_body"}));
+    run(&mut s, "component.activate", json!({"component":a}));
+    run(&mut s, "timeline.roll_to", json!({"history_component":a}));
+    for exit in ["sketch.cancel", "sketch.finish"] {
+        run(&mut s, "sketch.edit", json!({"sketch":"Outline"}));
+        assert_eq!(s.doc.marker, Some(1));
+        assert_eq!(s.model.state().bodies.len(), 1);
+        assert!(s.model.results[1].skipped);
+        assert!(!s.model.results[2].skipped);
+        run(&mut s, exit, json!({}));
+        assert_eq!(s.doc.marker, None);
+        assert_eq!(s.model.state().bodies.len(), 2);
+    }
+}
+
 #[test]
 fn history_steps_are_commands_moving_the_marker_one_feature() {
     let mut s = Session::default();
@@ -8190,6 +8399,25 @@ fn timeline_rename_renames_the_feature_in_the_flat_pattern_refusal() {
     run(&mut s, "timeline.rename", json!({"feature": "Pad", "name": "Lug"}));
     run(&mut s, "timeline.suppress", json!({"feature": "Lug", "suppressed": false}));
     check(&mut s, "Lug");
+}
+
+#[test]
+fn component_history_snapshot_does_not_depend_on_future_source() {
+    let (mut s, _, b) = component_history_fixture();
+    run(&mut s, "component.activate", json!({"component":b}));
+    run(&mut s, "timeline.roll_to", json!({"history_component":b,"position":1}));
+    run(&mut s, "sketch.create", json!({"name":"Snapshot","plane":"XY","offset":10}));
+    let id = s.doc.find_feature("Snapshot").unwrap().id;
+    let mut pick = json!({"refs":[{"body":"Body4","edge":[65,0,10]}],"projection_link":true});
+    assert!(s.execute("sketch.project", &pick).is_err());
+    pick["projection_link"] = json!(false);
+    run(&mut s, "sketch.project", pick);
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "timeline.roll_to_end", json!({}));
+    let doc = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+    let sk = doc.sketch(id).unwrap();
+    assert_eq!(sk.curves.len(), 1);
+    assert!(sk.links.is_empty());
 }
 
 /// #32654: `timeline.edit` accepts `center` (and `centre`) on a `BoxFeature`, matching `solid.box`,

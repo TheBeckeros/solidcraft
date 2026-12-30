@@ -978,11 +978,8 @@ pub(crate) fn feature_sketch(s: &Session, p: &Value, cmd: &str) -> Result<u64> {
             .map(|_| id)
             .ok_or_else(|| bad(cmd, "the finished sketch has no geometry to use"));
     }
-    let limit = s.doc.marker.unwrap_or(usize::MAX);
     s.doc
-        .features
-        .iter()
-        .take(limit)
+        .history_features()
         .rev()
         .find(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
         .map(|f| f.id)
@@ -9851,7 +9848,7 @@ pub(super) fn hole_with(s: &mut Session, p: &Value, cmd: &'static str, hardware:
                     let at = s.doc.features.iter().position(|f| f.id == sketch);
                     let why = if s.doc.feature(sketch).is_some_and(|f| f.suppressed) {
                         "the sketch is suppressed: unsuppress it to drill at its points"
-                    } else if at.zip(s.doc.marker).is_some_and(|(at, marker)| at >= marker) {
+                    } else if at.is_some_and(|at| s.doc.rolled_back(at)) {
                         "the sketch is past the history marker: move the marker after it to drill at its points"
                     } else {
                         "the sketch's points are not known yet (is it past the history marker?)"

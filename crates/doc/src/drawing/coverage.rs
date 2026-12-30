@@ -88,13 +88,12 @@ pub fn of<'r, A: Clone>(doc: &Document, annotations: impl IntoIterator<Item = (A
             by.entry(feature).or_default().push(annotation.clone());
         }
     }
-    let rolled_back = doc.marker.unwrap_or(usize::MAX);
     let mut out = Vec::with_capacity(doc.features.len());
     for (at, f) in doc.features.iter().enumerate() {
         let by = by.remove(&f.id).unwrap_or_default();
         let (state, why) = if f.suppressed {
             (State::NotApplicable, Some("it is suppressed"))
-        } else if at >= rolled_back {
+        } else if doc.rolled_back(at) {
             (State::NotApplicable, Some("it is rolled back"))
         } else if !by.is_empty() {
             (State::Covered, None)

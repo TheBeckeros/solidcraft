@@ -2033,6 +2033,9 @@ pub(super) fn sketch_on_plane_with_translation(
     let before = entry_point(s, Default::default());
     if face::is_face(p) {
         face::capture_positions(s, &plane)?;
+        if internal_body.is_none() {
+            face::follow_individual_face(&s.doc, &mut plane);
+        }
     }
     // A translated canvas trace already has its anchor's captured placement in this frame.
     // Capturing it again would discard any motion of the part since the sketch was drawn.
@@ -2056,7 +2059,11 @@ pub(super) fn sketch_on_plane_with_translation(
         super::construct::attach(s, p, "sketch.create", plane)?;
         resolve_attached_frame(s, plane)?;
     }
+    let order_attachment = s.doc.individual_history && matches!(&kind, FeatureKind::Sketch { plane, .. } if face::anchor(plane).is_some());
     let id = s.doc_mut().add_feature_in(kind, name, comp)?;
+    if order_attachment {
+        super::edit::order_individual_sketch(s, id)?;
+    }
     s.active_sketch = Some(id);
     if !s.selection.is_empty() {
         let mut selection = Vec::with_capacity(s.selection.len());
@@ -2346,6 +2353,7 @@ pub(crate) fn finish_model_edit(s: &mut Session, restore: bool, fold: bool) -> R
             keep_edit_history(s, &entry, marker);
         }
         if restore {
+            let marker = entry.return_position(&s.doc, marker);
             restore_history_marker(s, marker);
         }
         s.selection.clear();
@@ -2404,20 +2412,20 @@ fn edit_history_start(s: &Session, entry: &SketchEntry) -> Option<usize> {
 fn keep_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usize>) {
     let Some(start) = edit_history_start(s, entry) else { return };
     // Each snapshot stands alone. Skip just the intermediate edits that cannot be closed.
-    s.undo.extract_if(start.., |step| !complete_edit_step(step, marker)).for_each(drop);
-    complete_redo_steps(&mut s.redo, entry.sketch, marker);
+    s.undo.extract_if(start.., |step| !complete_edit_step(step, entry, marker)).for_each(drop);
+    complete_redo_steps(&mut s.redo, entry, marker);
 }
 
 /// Normalize retained redo snapshots from a finished sketch edit, dropping any model redo step
 /// (and further-future model redo steps built on it) whose open patterned seed cannot close
 /// cleanly so Redo can never restore a detached pattern copy.
-fn complete_redo_steps(redo: &mut Vec<crate::Snapshot>, sketch: u64, marker: Option<usize>) {
+fn complete_redo_steps(redo: &mut Vec<crate::Snapshot>, entry: &SketchEntry, marker: Option<usize>) {
     let mut poisoned_model = false;
     let mut keep = vec![true; redo.len()];
     for (step, retain) in redo.iter_mut().zip(&mut keep).rev() {
         if poisoned_model && step.part.is_none() {
             *retain = false;
-        } else if step.active_sketch == Some(sketch) && !complete_edit_step(step, marker) {
+        } else if step.active_sketch == Some(entry.sketch) && !complete_edit_step(step, entry, marker) {
             *retain = false;
             poisoned_model = true;
         }
@@ -2432,10 +2440,10 @@ fn complete_redo_steps(redo: &mut Vec<crate::Snapshot>, sketch: u64, marker: Opt
 
 /// A step of a finished sketch's edit describes the whole design: the temporary rollback the
 /// edit used is undone with it, and the sketch is closed, as another edit left it.
-fn complete_edit_step(step: &mut crate::Snapshot, marker: Option<usize>) -> bool {
+fn complete_edit_step(step: &mut crate::Snapshot, entry: &SketchEntry, marker: Option<usize>) -> bool {
     use std::sync::Arc;
     let doc = Arc::make_mut(&mut step.doc);
-    doc.marker = marker.filter(|m| *m < doc.features.len());
+    doc.marker = entry.return_position(doc, marker);
     // A drawing step restores only its drawing, never this model sketch.
     if step.part.is_none() && !super::sketch_group::try_close_open_groups(doc) {
         return false;
@@ -2458,7 +2466,7 @@ fn finish_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usiz
     let mut before = (*entry.doc).clone();
     before.marker = marker.filter(|m| *m < before.features.len());
     let mut after = (*s.doc).clone();
-    after.marker = marker.filter(|m| *m < after.features.len());
+    after.marker = entry.return_position(&after, marker);
     let section = s.undo.get(start..).unwrap_or_default().iter().find_map(|snap| snap.section.clone()).filter(|was| *was != s.section_state());
     let changed = before != after
         || entry.pending_moves != s.pending_moves
@@ -2496,7 +2504,7 @@ fn finish_edit_history(s: &mut Session, entry: &SketchEntry, marker: Option<usiz
     }
     // Redo of a step undone while editing must not reopen a finished temporary rollback or
     // normalize an unclosable open patterned seed into a detached pattern.
-    complete_redo_steps(&mut s.redo, entry.sketch, marker);
+    complete_redo_steps(&mut s.redo, entry, marker);
 }
 
 // ---------------------------------------------------------------------------------------------

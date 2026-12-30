@@ -9087,6 +9087,15 @@ pub struct Document {
     /// Timeline marker: features at or after this index are rolled back (not evaluated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<usize>,
+    /// Each part has its own editing history. The assembly has no global rollback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub individual_history: bool,
+    /// Local rollback targets one component definition, including all its occurrences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_component: Option<u64>,
+    /// First future feature per inactive history (0 is the design), stable across insertions.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub history_positions: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub next_id: u64,
     /// Body names the design used and must not use again: a name a `body.rename` freed (#4957).
@@ -9943,6 +9952,9 @@ impl Document {
             user_parameter_groups: Default::default(),
             features: crate::Features::default(),
             marker: None,
+            individual_history: false,
+            history_component: None,
+            history_positions: Default::default(),
             next_id: 1,
             reserved_body_names: Default::default(),
             first_box_picks: Default::default(),
@@ -10813,10 +10825,10 @@ impl Document {
         st
     }
 
-    /// The active timeline [`BodyCreators`] reads: the features before the marker.
-    fn lineage_features(&self) -> &[Feature] {
-        let limit = self.marker.unwrap_or(self.features.len()).min(self.features.len());
-        &self.features[..limit]
+    /// Features on the built side of the cursor, including explicitly suppressed entries.
+    pub fn history_features(&self) -> impl DoubleEndedIterator<Item = &Feature> {
+        let end = if self.individual_history || self.history_component.is_some() { None } else { self.marker };
+        self.features.iter().take(end.unwrap_or(self.features.len())).enumerate().filter_map(|(i, f)| (!self.rolled_back(i)).then_some(f))
     }
 
     /// The seed body `body` was copied from by the active feature that created it
@@ -11231,9 +11243,7 @@ impl Document {
 
     /// The component a body belongs to: where it was moved, else its feature's.
     pub fn body_component(&self, body: &str, feature: u64) -> u64 {
-        self.features
-            .iter()
-            .take(self.marker.unwrap_or(usize::MAX))
+        self.history_features()
             .rev()
             .find_map(|f| {
                 if f.suppressed {
@@ -11481,10 +11491,15 @@ impl Document {
     fn json_text(&self) -> Result<String> {
         let error = |why: serde_json::Error| DocError::Invalid(format!("design not saved: {why}"));
         let opaque_drawings = self.drawings.iter().any(|drawing| drawing.newer_file.is_some());
-        let compact = if self.newer_file.is_some() || self.plugin_data.save_error().is_some() || !self.identification.bodies.is_empty() {
+        let compact = if self.individual_history
+            || self.newer_file.is_some()
+            || self.plugin_data.save_error().is_some()
+            || !self.identification.bodies.is_empty()
+        {
             let mut value = serde_json::to_value(self).map_err(error)?;
             self.write_identification_slots(&mut value).map_err(error)?;
             crate::newer_file::restore(self, &mut value);
+            self.write_history_metadata(&mut value);
             self.plugin_data.write_omissions(&mut value);
             if opaque_drawings && let Some(fields) = value.as_object() {
                 return crate::json_layout::pretty_serialized(&crate::drawing::InlineDocument { fields, drawings: &self.drawings }).map_err(error);
@@ -11705,6 +11720,91 @@ impl Document {
         None
     }
 
+    /// The feature store keeps replay order. While editing a part, only that part's suffix is
+    /// skipped. In the individual assembly view there is no rollback cursor.
+    pub fn rolled_back(&self, index: usize) -> bool {
+        self.marker.is_some_and(|at| index >= at)
+            && match self.history_component {
+                Some(owner) => self.features.get(index).is_some_and(|f| f.component == owner),
+                None => !self.individual_history,
+            }
+    }
+
+    /// The ordered history of a part definition. Its occurrences share this history.
+    pub fn individual_steps(&self, owner: u64) -> Vec<u64> {
+        self.features.iter().filter(|feature| feature.component == owner).map(|feature| feature.id).collect()
+    }
+
+    /// Enter or leave individual history. The old global cursor has no meaning in individual
+    /// history. Leaving individual mode gives the original design view at its end.
+    pub fn set_individual_history(&mut self, enabled: bool, owner: Option<u64>) {
+        if enabled != self.individual_history {
+            self.select_history(None);
+            self.marker = None;
+            self.history_positions.remove(&0);
+            self.individual_history = enabled;
+        }
+        if enabled {
+            self.select_history(owner);
+        }
+    }
+
+    /// Park a cursor by feature identity, so editing another part cannot shift it.
+    pub fn select_history(&mut self, owner: Option<u64>) {
+        let owner = owner.filter(|c| *c != 0 && self.components.iter().any(|component| component.id == *c));
+        if self.history_component == owner {
+            if self.individual_history && owner.is_none() {
+                self.marker = None;
+            }
+            return;
+        }
+        let old = self.history_component;
+        self.history_positions.remove(&old.unwrap_or(0));
+        if let Some(next) = self.history_anchor() {
+            self.history_positions.insert(old.unwrap_or(0), next);
+        }
+        self.history_component = owner;
+        self.marker = if self.individual_history && owner.is_none() {
+            None
+        } else {
+            self.history_positions
+                .remove(&owner.unwrap_or(0))
+                .and_then(|id| self.features.iter().position(|f| f.id == id && owner.is_none_or(|c| f.component == c)))
+        };
+    }
+
+    fn history_anchor(&self) -> Option<u64> {
+        if self.individual_history && self.history_component.is_none() {
+            return None;
+        }
+        self.features.iter().skip(self.marker?).find(|f| self.history_component.is_none_or(|owner| owner == f.component)).map(|f| f.id)
+    }
+
+    /// Save a full assembly view. Park the active part's cursor by ID so an older reader can
+    /// open the same model with every part present, and this build can resume editing the part.
+    /// Both the text writer and the native .sc container writer use this wire representation.
+    pub fn write_history_metadata(&self, value: &mut serde_json::Value) {
+        if !self.individual_history {
+            return;
+        }
+        let Some(fields) = value.as_object_mut() else { return };
+        fields.remove("marker");
+        fields.remove("history_component");
+        let mut positions = self.history_positions.clone();
+        positions.remove(&0);
+        if let Some(owner) = self.history_component {
+            positions.remove(&owner);
+            if let Some(next) = self.history_anchor() {
+                positions.insert(owner, next);
+            }
+        }
+        if positions.is_empty() {
+            fields.remove("history_positions");
+        } else {
+            fields.insert("history_positions".into(), serde_json::json!(positions));
+        }
+    }
+
     /// Insert a feature at the marker (or the end) and return its id.
     pub fn add_feature(&mut self, kind: FeatureKind, name: Option<&str>) -> Result<u64> {
         self.add_feature_in(kind, name, 0)
@@ -11883,8 +11983,9 @@ impl Document {
     /// and name its inputs.
     fn place_feature(&mut self, f: Feature) {
         let id = f.id;
-        let insertion_group = self.marker.and_then(|marker| self.timeline_group_at_insertion(marker));
-        match self.marker {
+        let marker = if self.individual_history && self.history_component != Some(f.component) { None } else { self.marker };
+        let insertion_group = marker.and_then(|marker| self.timeline_group_at_insertion(marker));
+        match marker {
             // A marker right after the last feature moves on past a feature added there, or the
             // new feature would be added rolled back (#7741).
             Some(marker) => {
@@ -11980,6 +12081,20 @@ impl Document {
         for f in self.features.iter().filter(|f| gone.contains(&f.id)) {
             self.deleted_feature_names.insert(f.id, f.name.clone());
         }
+        // A parked cursor follows its owner's next surviving step when its anchor is deleted.
+        let features = &self.features;
+        self.history_positions.retain(|owner, anchor| {
+            if !gone.contains(anchor) {
+                return true;
+            }
+            let Some(at) = features.iter().position(|feature| feature.id == *anchor) else { return false };
+            let Some(next) = features.iter().skip(at + 1).find(|feature| (*owner == 0 || feature.component == *owner) && !gone.contains(&feature.id))
+            else {
+                return false;
+            };
+            *anchor = next.id;
+            true
+        });
         self.features.retain(|f| !gone.contains(&f.id));
         for group in &mut self.timeline_groups {
             group.features.retain(|feature| !gone.contains(feature));
@@ -12967,13 +13082,8 @@ pub(crate) enum CopyMaterialSources<'a> {
 /// every body indexes it once instead ([`BodyCreators::indexed`]), as searching it for each
 /// body and each seed it was copied from grew with the bodies times the timeline.
 pub(crate) struct BodyCreators<'a> {
-    features: &'a [Feature],
-    /// How many of `features` are before the marker, where a body is looked for among those behind it
-    /// and the suppressed ones too, after the active ones ([`BodyCreators::with_inactive`]).
-    inactive_from: Option<usize>,
-    /// [`Document::copied_bodies`].
-    copied_bodies: &'a std::collections::BTreeMap<u64, Vec<String>>,
-    has_occurrences: bool,
+    doc: &'a Document,
+    include_inactive: bool,
     /// The index, built on the first lookup; `None` searches the timeline for each lookup.
     index: Option<std::cell::OnceCell<std::collections::HashMap<&'a str, (&'a Feature, usize)>>>,
 }
@@ -12981,13 +13091,7 @@ pub(crate) struct BodyCreators<'a> {
 impl<'a> BodyCreators<'a> {
     /// For a single lookup: the timeline is searched.
     pub(crate) fn search(doc: &'a Document) -> Self {
-        BodyCreators {
-            features: doc.lineage_features(),
-            inactive_from: None,
-            copied_bodies: &doc.copied_bodies,
-            has_occurrences: !doc.occurrences.is_empty(),
-            index: None,
-        }
+        BodyCreators { doc, include_inactive: false, index: None }
     }
 
     /// For many lookups: the timeline is indexed on the first one.
@@ -12998,7 +13102,13 @@ impl<'a> BodyCreators<'a> {
     /// As [`BodyCreators::indexed`], with the bodies that suppressed and rolled back features would
     /// make. A name an active feature holds is still that one's.
     fn with_inactive(doc: &'a Document) -> Self {
-        BodyCreators { features: &doc.features[..], inactive_from: Some(doc.lineage_features().len()), ..Self::indexed(doc) }
+        BodyCreators { include_inactive: true, ..Self::indexed(doc) }
+    }
+
+    fn features(&self) -> impl Iterator<Item = &'a Feature> {
+        let doc = self.doc;
+        let include_inactive = self.include_inactive;
+        doc.features.iter().enumerate().filter_map(move |(i, f)| (include_inactive || !doc.rolled_back(i)).then_some(f))
     }
 
     /// The last active feature whose `body_names` holds `body`, and the first slot it has there.
@@ -13008,9 +13118,8 @@ impl<'a> BodyCreators<'a> {
     /// slot in that feature: what the search, which stops at that feature and at that slot,
     /// returns. Names are compared exactly, as the search compares them.
     pub(crate) fn find(&self, body: &str) -> Option<(&'a Feature, usize)> {
-        let features = self.features;
         let Some(index) = &self.index else {
-            return features.iter().rev().filter(|f| !f.suppressed).find_map(|f| {
+            return self.doc.history_features().rev().filter(|f| !f.suppressed).find_map(|f| {
                 let slot = f.body_names.iter().position(|n| {
                     #[cfg(test)]
                     crate::tests::copy_lineage::count(|c| c.compared += 1);
@@ -13023,9 +13132,10 @@ impl<'a> BodyCreators<'a> {
             #[cfg(test)]
             crate::tests::copy_lineage::count(|c| c.indexes += 1);
             let mut map = std::collections::HashMap::new();
-            let (active, behind) = features.split_at(self.inactive_from.unwrap_or(features.len()));
-            let off = behind.iter().rev().chain(active.iter().rev().filter(|f| f.suppressed)).filter(|_| self.inactive_from.is_some());
-            for f in active.iter().rev().filter(|f| !f.suppressed).chain(off) {
+            let active = self.doc.history_features().rev();
+            let behind = self.doc.features.iter().enumerate().rev().filter_map(|(i, f)| self.doc.rolled_back(i).then_some(f));
+            let off = behind.chain(self.doc.history_features().rev().filter(|f| f.suppressed)).filter(|_| self.include_inactive);
+            for f in active.filter(|f| !f.suppressed).chain(off) {
                 for (slot, name) in f.body_names.iter().enumerate() {
                     #[cfg(test)]
                     crate::tests::copy_lineage::count(|c| c.indexed += 1);
@@ -13078,7 +13188,7 @@ impl<'a> BodyCreators<'a> {
                 if body_features.is_empty() {
                     bodies.get(idx).map(|b| b.0.as_str()).filter(|s| *s != body).map(CopyMaterialSources::Single)
                 } else {
-                    let seed = match self.copied_bodies.get(&f.id) {
+                    let seed = match self.doc.copied_bodies.get(&f.id) {
                         Some(copied) => copied.get(idx).map(String::as_str),
                         // Not evaluated: what the timeline tells holds only while it has a source for
                         // each copy. A body it misses would shift the ones after it.
@@ -13091,7 +13201,7 @@ impl<'a> BodyCreators<'a> {
                 }
             }
             FeatureKind::Pattern { features, .. } | FeatureKind::Mirror { features, .. } if f.repeats_features() => {
-                let seed = match self.copied_bodies.get(&f.id) {
+                let seed = match self.doc.copied_bodies.get(&f.id) {
                     Some(copied) => copied.get(idx).map(String::as_str).filter(|s| !s.is_empty()),
                     None => self.only_body_of(features),
                 };
@@ -13108,8 +13218,8 @@ impl<'a> BodyCreators<'a> {
     /// which, so none is given rather than another's.
     fn only_body_of(&self, features: &[FeatureId]) -> Option<&'a str> {
         // A copier that is off made its copies when what is off now may have been on.
-        let counts = |g: &Feature| self.inactive_from.is_some() || !g.suppressed;
-        let listed = self.features.iter().filter(|g| counts(g) && features.iter().any(|id| id.0 == g.id));
+        let counts = |g: &Feature| self.include_inactive || !g.suppressed;
+        let listed = self.features().filter(|g| counts(g) && features.iter().any(|id| id.0 == g.id));
         let mut made = listed.flat_map(|g| g.body_names.iter().chain(&g.kept_names)).map(String::as_str).filter(|name| !name.is_empty());
         let first = made.next()?;
         made.next().is_none().then_some(first)
@@ -13141,7 +13251,7 @@ impl<'a> BodyCreators<'a> {
                     if !out.contains(&name) {
                         out.push(name);
                     }
-                } else if strict_unknown && self.has_occurrences && !ever_seen.contains(&name) {
+                } else if strict_unknown && !self.doc.occurrences.is_empty() && !ever_seen.contains(&name) {
                     return None;
                 }
             }
@@ -13157,7 +13267,7 @@ impl<'a> BodyCreators<'a> {
             }
             Some(out)
         };
-        for g in self.features.iter().take_while(|g| g.id != move_id) {
+        for g in self.features().take_while(|g| g.id != move_id) {
             for name in g.body_names.iter().chain(&g.kept_names) {
                 let s = name.as_str();
                 if !s.is_empty() && !ever_seen.contains(&s) {

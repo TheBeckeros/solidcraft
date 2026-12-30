@@ -1088,6 +1088,37 @@ measuring their union. A placement's Properties also shows where it sits: **Posi
 `occurrence.properties`; see
 [placement and measurement details](https://github.com/tangency-labs/solidcraft/blob/main/docs/assembly-properties.md).
 
+## Individual part histories (local experiment)
+
+A new design starts with global history. To opt in for this file, right-click
+the root of the Browser and choose **Individual part histories** under
+**Organize**. Alternatively, activate a part and click **Global history** on
+the bottom History bar. **Local** and the component name identify its history.
+Click that label to restore global history at the end of the design.
+
+The assembly has no history bar in individual mode. Activate a component to
+work on its own steps. A local rollback keeps other independent parts visible.
+Returning to the assembly restores the finished model. Saving parks positions
+by feature ID in the same .sc file. Open the file at the assembly level and
+activate a part to return to its saved position. Deleting the step at a parked
+position advances the anchor to the next surviving step of the same part.
+
+All placements of one component share the same features. Undo and Redo
+still follow the document's edits. Global reordering is disabled in individual mode.
+
+A new sketch on another part's face follows that placement in individual
+history. Redefine the plane to update an older attachment that holds its
+original position. **Projection Link** controls the geometry projected into
+the sketch. Turn it off to copy the geometry once in sketch coordinates.
+The sketch plane can still move with its supporting face.
+
+When the source part comes later, adding a live reference can change the
+shared replay order visible on return to global history. Each part keeps
+its own step order. A circular reference between linked sketches is refused.
+For a free part with no joint or position history, confirming a simple drag
+updates its assembly placement directly. Named captures, parametric moves
+and joints retain their existing replay rules.
+
 ## Part properties and the bill of materials
 
 A component definition carries its own **part properties**: a part number, a description and a

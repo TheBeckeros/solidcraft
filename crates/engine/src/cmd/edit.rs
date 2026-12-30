@@ -192,12 +192,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("rollback")
         .contract(&ROLLBACK_CONTRACT)
         .output(crate::schema::output_schema_for::<TimelineMarkerResult>)
-        .params("position: number of features to keep active, or \"end\" (omit = end) | feature: id|name (the marker goes right after it); give one of them, not both (a null position is not given)"),
+        .params("position: number of features to keep active, or \"end\" (omit = end) | feature: id|name (the marker goes right after it); give one of them, not both (a null position is not given); history_component?: switch scope (0 for global); individual_history?: enable independent part histories; part_position?: completed steps in the active part"),
     CommandSpec::new("timeline.roll_to", "Roll History Marker", crate::checked!("timeline.roll_to", roll_to))
         .icon("rollback")
         .contract(&ROLL_TO_CONTRACT)
         .output(crate::schema::output_schema_for::<TimelineMarkerResult>)
-        .params("position: number of features to keep active, or \"end\" (omit = end) | feature: id|name (the marker goes right after it); give one of them, not both (a null position is not given)"),
+        .params("position: number of features to keep active, or \"end\" (omit = end) | feature: id|name (the marker goes right after it); give one of them, not both (a null position is not given); history_component?: switch scope (0 for global); individual_history?: enable independent part histories; part_position?: completed steps in the active part"),
     CommandSpec::new("timeline.step_back", "Step History Back", crate::checked!("timeline.step_back", step_back))
         .icon("rollback")
         .contract(&STEP_BACK_CONTRACT)
@@ -634,6 +634,26 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
         }
     }
     snap.doc = Session::refreshed_sheet_fill_history_document(&s.doc, &snap.doc, snap.part, cmd)?;
+    // A step that switched components (making one activates it) takes the session back to the
+    // component it was made in, and Redo on to the new one, unless it has moved on since.
+    if let Some(switch) = snap.active_switch.as_ref().filter(|_| snap.part.is_none()) {
+        let (now, then) = if cmd == "edit.undo" { (&switch.to, &switch.from) } else { (&switch.from, &switch.to) };
+        if (s.active_component, &s.active_occurrence_path) == (now.0, &now.1) && (then.0 == 0 || snap.doc.components.iter().any(|c| c.id == then.0)) {
+            (s.active_component, s.active_occurrence_path) = then.clone();
+        }
+    }
+    if snap.doc.individual_history {
+        // Activation is session state and is not an undo step. Restore the saved
+        // part cursors, then show the one that belongs to the still-active part.
+        let owner = snap.doc.components.iter().find(|c| c.id != 0 && c.id == s.active_component && !c.metadata.is_virtual()).map(|c| c.id);
+        if s.active_component != 0 && owner.is_none() {
+            s.active_component = 0;
+            s.active_occurrence_path = None;
+        }
+        if snap.doc.history_component != owner {
+            Arc::make_mut(&mut snap.doc).select_history(owner);
+        }
+    }
     let same = Arc::ptr_eq(&s.doc, &snap.doc);
     let entering_sketch = s.active_sketch != snap.active_sketch;
     let moved = s.active_sketch != snap.active_sketch
@@ -647,14 +667,6 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
         s.set_section_state(section);
     }
     s.doc = snap.doc;
-    // A step that switched components (making one activates it) takes the session back to the
-    // component it was made in, and Redo on to the new one, unless it has moved on since.
-    if let Some(switch) = snap.active_switch.as_ref().filter(|_| snap.part.is_none()) {
-        let (now, then) = if cmd == "edit.undo" { (&switch.to, &switch.from) } else { (&switch.from, &switch.to) };
-        if (s.active_component, &s.active_occurrence_path) == (now.0, &now.1) && (then.0 == 0 || s.doc.components.iter().any(|c| c.id == then.0)) {
-            (s.active_component, s.active_occurrence_path) = then.clone();
-        }
-    }
     if is_model_step {
         let before_model = s.model.state();
         s.remap_inspection_bodies(&old_s_doc, &before_model, &explicit_renames);
@@ -1647,16 +1659,25 @@ fn step_forward(s: &mut Session, _p: &Value) -> Result<Value> {
 /// the history: one step of the History bar's Back and Forward controls, as a command. A step at
 /// an end leaves the marker where it is. Like `timeline.roll_to`, it clears the selection.
 fn step_marker(s: &mut Session, cmd: &str, direction: i32) -> Result<Value> {
+    if s.doc.individual_history && s.doc.history_component.is_none() {
+        return Err(bad(cmd, "Activate a part before stepping through its history"));
+    }
     let n = s.doc.features.len();
     let at = s.doc.marker.unwrap_or(n);
-    let to = if direction < 0 { at.saturating_sub(1) } else { at.saturating_add(1).min(n) };
-    set_marker(
-        s,
-        match to {
-            k if k < n => Some(k),
-            _ => None,
-        },
-    );
+    let to = if let Some(owner) = s.doc.history_component {
+        let mut owned = s.doc.features.iter().enumerate().filter(|(_, f)| f.component == owner);
+        if direction < 0 {
+            owned.rfind(|(i, _)| *i < at).map_or(at, |(i, _)| i)
+        } else {
+            owned.find(|(i, _)| *i >= at);
+            owned.next().map_or(n, |(i, _)| i)
+        }
+    } else if direction < 0 {
+        at.saturating_sub(1)
+    } else {
+        at.saturating_add(1).min(n)
+    };
+    set_marker(s, (to < n).then_some(to));
     s.clear_selection();
     reply(cmd, TimelineMarkerResult { marker: s.doc.marker.unwrap_or(n), features: n, param_warnings: Vec::new() })
 }
@@ -1691,6 +1712,49 @@ fn move_marker(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if given("feature") && given("position") {
         return Err(bad(cmd, "give `feature` or `position`, not both"));
     }
+    if p.get("prepare_external").is_some() {
+        return Err(bad(cmd, "Preparing links by reordering other operations is not supported. Use an independent projection."));
+    }
+    if let Some(mode) = p.get("individual_history") {
+        let enabled = mode.as_bool().ok_or_else(|| bad(cmd, "individual_history must be true or false"))?;
+        if s.active_sketch.is_some()
+            || s.sketch_entry.is_some()
+            || ["position", "part_position", "feature", "history_component"].iter().any(|key| p.get(*key).is_some())
+        {
+            return Err(bad(cmd, "Finish the sketch and switch history separately from moving its marker"));
+        }
+        let owner = s.active_component;
+        s.doc_mut().set_individual_history(enabled, (owner != 0).then_some(owner));
+        s.clear_selection();
+        return reply(cmd, TimelineMarkerResult { marker: s.doc.marker.unwrap_or(n), features: n, param_warnings: Vec::new() });
+    }
+    if s.doc.individual_history {
+        if p.get("history_component").is_some() {
+            return Err(bad(cmd, "Activate the part to change its history"));
+        }
+        let owner = s.doc.history_component.ok_or_else(|| bad(cmd, "The assembly has no history marker. Activate a part first."))?;
+        if let Some(f) = p.get("feature") {
+            let id = feature_id(s, Some(f), cmd)?;
+            if s.doc.feature(id).is_none_or(|feature| feature.component != owner) {
+                return Err(bad(cmd, "Choose a feature of the active part"));
+            }
+        }
+    }
+    if let Some(position) = p.get("part_position") {
+        if !s.doc.individual_history || given("position") || given("feature") {
+            return Err(bad(cmd, "Use part_position by itself in individual history"));
+        }
+        let steps = s.doc.individual_steps(s.active_component);
+        let at = position
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v <= steps.len())
+            .ok_or_else(|| bad(cmd, "part_position is outside the active part"))?;
+        let cursor = steps.get(at).and_then(|id| s.doc.feature_index(*id));
+        set_marker(s, cursor);
+        s.clear_selection();
+        return reply(cmd, TimelineMarkerResult { marker: at, features: steps.len(), param_warnings: Vec::new() });
+    }
     let pos = match p.get("feature") {
         Some(f) => {
             let id = feature_id(s, Some(f), cmd)?;
@@ -1714,13 +1778,22 @@ fn move_marker(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             }
         },
     };
-    set_marker(
-        s,
-        match pos {
-            Some(k) if k < n => Some(k),
-            _ => None,
-        },
-    );
+    if let Some(value) = p.get("history_component") {
+        let id = value.as_u64().ok_or_else(|| bad(cmd, "history_component must be a component ID or 0"))?;
+        if id != 0 && !s.doc.components.iter().any(|c| c.id == id && !c.metadata.is_virtual()) {
+            return Err(bad(cmd, "Choose an existing, non-virtual component for its history"));
+        }
+        if s.sketch_entry.is_some() {
+            return Err(bad(cmd, "Finish the sketch before changing history"));
+        }
+        let owner = (id != 0).then_some(id);
+        if s.doc.history_component != owner {
+            s.doc_mut().select_history(owner);
+        }
+    }
+    if p.get("history_component").is_none() || p.get("position").is_some() || p.get("feature").is_some() {
+        set_marker(s, pos.filter(|&k| k < n));
+    }
     s.clear_selection();
     reply(cmd, TimelineMarkerResult { marker: s.doc.marker.unwrap_or(n), features: n, param_warnings: Vec::new() })
 }
@@ -2724,7 +2797,8 @@ fn feature_info(s: &Session, f: &Feature, rolled_back: bool) -> Result<FeatureIn
             unit: k.default_unit().to_string(),
         })
         .collect();
-    let r = s.model.result(f.id);
+    let rolled_back = s.doc.feature_index(id).is_some_and(|i| s.doc.rolled_back(i));
+    let r = s.model.result(id);
     // A hole that follows parameters or a sketch point is drilled where they put it now; its
     // stored `position` is the point it was made at.
     let position_now = s.doc.hole_position_now(&s.model.state(), f).map(|p| [p.x, p.y, p.z]);
@@ -2979,7 +3053,9 @@ fn edit_feature(s: &mut Session, p: &Value) -> Result<Value> {
     if reads_model_throughout {
         s.flush_deferred_edits();
     }
-    let unbuilt_before = s.doc.marker.is_some_and(|m| s.doc.features.get(m..idx).is_some_and(|between| between.iter().any(|feat| !feat.suppressed)));
+    let unbuilt_before = s.doc.marker.is_some_and(|m| {
+        s.doc.features.get(m..idx).is_some_and(|between| between.iter().enumerate().any(|(i, feat)| s.doc.rolled_back(m + i) && !feat.suppressed))
+    });
     let before = serde_json::to_value(&f).map_err(|e| EngineError::Other(e.to_string()))?;
     let set = expand_dotted(set, Some(&before), cmd, 0)?;
     refuse_numbers_beyond_the_file(&set, Some(&before), &f.name, &mut Vec::new(), cmd)?;
@@ -3601,7 +3677,7 @@ fn edit_feature(s: &mut Session, p: &Value) -> Result<Value> {
             !matches!(sel, solidcraft_doc::ProfileSel::All)
                 && !old_profiles.iter().any(|(old_sk, old_sel)| *old_sk == sketch && *old_sel == sel)
                 && st.sketch(sketch).is_none()
-                && s.doc.feature_index(sketch).is_some_and(|si| s.doc.marker.is_some_and(|m| si >= m))
+                && s.doc.feature_index(sketch).is_some_and(|si| s.doc.rolled_back(si))
         });
         if unbuilt_sketch {
             return Err(picks_past_marker(cmd, &f.name, "picked profiles"));
@@ -3772,7 +3848,7 @@ fn edit_feature(s: &mut Session, p: &Value) -> Result<Value> {
                 capture_removed_joints.insert(cj.joint);
             }
         }
-        let active = !nf.suppressed && s.doc.feature_index(id).is_some_and(|idx| s.doc.marker.is_none_or(|m| idx < m));
+        let active = !nf.suppressed && s.doc.feature_index(id).is_some_and(|idx| !s.doc.rolled_back(idx));
         let occ_ids: std::collections::BTreeSet<u64> = moves.iter().map(|m| m.occurrence).collect();
         let mut pending_bases = std::mem::take(&mut s.pending_joint_bases);
         let doc = s.doc_mut();
@@ -5303,6 +5379,9 @@ fn reorder_features(
     allow_errors: bool,
     cmd: &str,
 ) -> Result<(solidcraft_doc::Document, Vec<u64>, Vec<(String, String)>, Option<solidcraft_doc::Model>)> {
+    if next.individual_history {
+        return Err(bad(cmd, "Global reordering is unavailable in individual history"));
+    }
     let n = next.features.len();
     let slot = slot.min(n);
     let selected: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
@@ -6900,7 +6979,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
             let named = parameters.get("body").and_then(Value::as_str);
             // An unfold that named no body works on the only one there is. With the marker before
             // the unfold, the model lacks what the unfold saw, so nothing is assumed.
-            let built = s.doc.marker.is_none_or(|marker| idx < marker);
+            let built = !s.doc.rolled_back(idx);
             named == body.as_ref().map(|b| b.0.as_str())
                 || (body.is_none() && built && matches!(&s.model.state().bodies[..], [only] if Some(only.name.as_str()) == named))
         }
@@ -7964,7 +8043,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     // A feature behind the history marker is not built, so the edit changes nothing in the model
     // yet: the reply says so, or the edit would look as if it had silently failed (#8100). Its
     // warning is the one the constructor met building it in the trial, at its place.
-    let rolled_back = s.doc.marker.is_some_and(|marker| s.doc.feature_index(id).is_some_and(|index| index >= marker));
+    let rolled_back = s.doc.feature_index(id).is_some_and(|index| s.doc.rolled_back(index));
     if !rolled_back && let Some(sources) = copy_sources {
         let _ = super::features::copy_keeps_appearance_for(s, id, &sources, Some(&previous_copy_sources), cmd);
     }
@@ -8127,6 +8206,93 @@ fn keep_end_plate_ends(
     let removed =
         (0..before.len()).filter(|j| !matched.contains(&Some(*j))).flat_map(|j| [slot(2 * j), slot(2 * j + 1)]).filter(|n| !n.is_empty()).collect();
     Ok(Some((names, removed)))
+}
+
+// A linked sketch must replay after its external sources. The evaluator, cache and
+// file format all index the same feature list. Keep that list in dependency order
+// without changing the order in any part or moving another part's operations apart.
+pub(super) fn order_individual_sketch(s: &mut Session, id: u64) -> Result<()> {
+    use solidcraft_sketch::LinkSource;
+    use std::collections::BTreeSet;
+
+    let doc = &s.doc;
+    if !doc.individual_history {
+        return Ok(());
+    }
+    let Some(at) = doc.features.iter().position(|f| f.id == id) else { return Ok(()) };
+    let owner = doc.features[at].component;
+    let state = s.model.state();
+    let sources = |f: &Feature| {
+        let mut parts = BTreeSet::new();
+        if let FeatureKind::Sketch { plane, sketch } = &f.kind {
+            if let Some(anchor) = solidcraft_doc::face_anchor::plane_face_anchor(plane) {
+                parts.insert(anchor.component);
+            }
+            for link in &sketch.links {
+                match &link.source {
+                    LinkSource::SketchCurve { sketch, .. } | LinkSource::SketchPoint { sketch, .. } => {
+                        if let Some(source) = doc.feature(*sketch) {
+                            parts.insert(source.component);
+                        }
+                    }
+                    src => {
+                        for name in src.bodies() {
+                            if let Some(body) = state.body(name) {
+                                parts.insert(doc.body_component(name, body.feature));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        parts.remove(&f.component);
+        parts
+    };
+    let deps = sources(&doc.features[at]);
+    if deps.is_empty() {
+        return Ok(());
+    }
+    let cmd = "sketch.project";
+    // A reference to a part's finished shape must not feed that same shape,
+    // even indirectly. Check this before changing any replay indices.
+    let mut graph = BTreeMap::<u64, BTreeSet<u64>>::new();
+    for f in &doc.features {
+        if matches!(f.kind, FeatureKind::Sketch { .. }) {
+            graph.entry(f.component).or_default().extend(sources(f));
+        }
+    }
+    let mut pending: Vec<_> = deps.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(part) = pending.pop() {
+        if part == owner {
+            return Err(bad(cmd, "Circular reference between parts. Project an independent copy instead."));
+        }
+        if seen.insert(part)
+            && let Some(next) = graph.get(&part)
+        {
+            pending.extend(next);
+        }
+    }
+    let Some(last) = doc.features.iter().rposition(|f| deps.contains(&f.component)) else { return Ok(()) };
+    if last < at {
+        return Ok(());
+    }
+    let mut next = (**doc).clone();
+    let anchor = doc.marker.and_then(|m| doc.features.iter().skip(m).find(|f| Some(f.component) == doc.history_component)).map(|f| f.id);
+    // Stable partition just this span. A feature outside the span never moves.
+    next.features[at..=last].sort_by_key(|f| f.component == owner);
+    if doc.marker.is_some() {
+        next.marker = anchor.and_then(|id| next.features.iter().position(|f| f.id == id));
+    }
+    sort_group_features(&mut next);
+    require_contiguous_groups(&next, cmd)?;
+    let mut after = s.model.clone();
+    after.evaluate(&next);
+    if let Some((name, reason)) = newly_broken_in_history_with_left_out(doc, &s.model, &next, &after, true).first() {
+        return Err(bad(cmd, format!("This reference would break {name}: {reason}")));
+    }
+    s.set_doc(next);
+    Ok(())
 }
 
 fn dependents(s: &mut Session, p: &Value) -> Result<Value> {

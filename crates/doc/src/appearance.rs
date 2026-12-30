@@ -745,10 +745,9 @@ impl Document {
     /// rollback marker, so none of its faces can be on a body now.
     fn face_maker_out_of_effect(&self, face_name: &str) -> bool {
         let Some(id) = crate::persistent_name::made_by(face_name) else { return false };
-        let limit = self.marker.unwrap_or(self.features.len()).min(self.features.len());
         match self.features.iter().position(|f| f.id == id) {
             None => true,
-            Some(index) => index >= limit || self.features.get(index).is_some_and(|f| f.suppressed),
+            Some(index) => self.rolled_back(index) || self.features.get(index).is_some_and(|f| f.suppressed),
         }
     }
 }
