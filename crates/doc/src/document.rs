@@ -10506,6 +10506,9 @@ impl Document {
             text_params,
             features,
             marker,
+            individual_history,
+            history_component,
+            history_positions,
             next_id,
             reserved_body_names,
             first_box_picks,
@@ -10601,6 +10604,9 @@ impl Document {
             && *design_notes == other.design_notes
             && *timeline_groups == other.timeline_groups
             && *marker == other.marker
+            && *individual_history == other.individual_history
+            && *history_component == other.history_component
+            && *history_positions == other.history_positions
             && *metadata == other.metadata
             && *name == other.name
             && *units == other.units

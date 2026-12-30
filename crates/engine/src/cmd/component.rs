@@ -2372,7 +2372,14 @@ fn capture(s: &mut Session, p: &Value) -> Result<Value> {
         s.pending_moves.retain(|id, _| !uncaptured.contains_key(id));
         s.pending_move_records.retain(|r| !uncaptured.contains_key(&r.occurrence));
         s.revision += 1;
-        return reply(CapturePositionResult { captured: uncaptured.len(), joints: 0, feature: None, param_warnings: Vec::new() });
+        return reply(CapturePositionResult {
+            captured: uncaptured.len(),
+            joints: 0,
+            feature: None,
+            reverted: Vec::new(),
+            warning: None,
+            param_warnings: Vec::new(),
+        });
     }
     let close = |a: &Mat, b: &Mat| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() <= 1e-6);
     let fast_ok = s.doc.compute_capture_position_step(&vals, &captured_moves).ok().is_some_and(|updates| {

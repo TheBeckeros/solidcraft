@@ -2674,8 +2674,7 @@ fn inspect_feature(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let id = feature_id(s, p.get("feature"), cmd)?;
     let i = s.doc.feature_index(id).ok_or_else(|| bad(cmd, "feature"))?;
-    let marker = s.doc.marker.unwrap_or(usize::MAX);
-    let info = feature_info(s, &s.doc.features[i], i >= marker)?;
+    let info = feature_info(s, &s.doc.features[i], s.doc.rolled_back(i))?;
     reply(cmd, TimelineInspectResult { inspected: Inspected::Feature(Box::new(info)), param_warnings: Vec::new() })
 }
 
@@ -2701,10 +2700,9 @@ fn inspect_features(s: &mut Session, features: &InspectFeatures) -> Result<Inspe
             (found, missing)
         }
     };
-    let marker = s.doc.marker.unwrap_or(usize::MAX);
     let features = found
         .into_iter()
-        .map(|(i, f)| Ok(ListedFeature { info: feature_info(s, f, i >= marker)?, component: f.component }))
+        .map(|(i, f)| Ok(ListedFeature { info: feature_info(s, f, s.doc.rolled_back(i))?, component: f.component }))
         .collect::<Result<_>>()?;
     Ok(Inspected::Features { document_id: s.document_id.clone(), revision, features, missing })
 }
@@ -2797,8 +2795,7 @@ fn feature_info(s: &Session, f: &Feature, rolled_back: bool) -> Result<FeatureIn
             unit: k.default_unit().to_string(),
         })
         .collect();
-    let rolled_back = s.doc.feature_index(id).is_some_and(|i| s.doc.rolled_back(i));
-    let r = s.model.result(id);
+    let r = s.model.result(f.id);
     // A hole that follows parameters or a sketch point is drilled where they put it now; its
     // stored `position` is the point it was made at.
     let position_now = s.doc.hole_position_now(&s.model.state(), f).map(|p| [p.x, p.y, p.z]);

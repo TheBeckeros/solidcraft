@@ -695,6 +695,7 @@ script_fields! {
         materials, user_materials, body_components, body_offsets,
     ],
     reported: [
+        individual_history, history_component, history_positions,
         appearances, identification, canvases, point_clouds, print_faces, named_views, home_view, saved_sections, cable_routes,
         browser_groups, browser_order, timeline_groups, visibility, hidden_sketch_copies, drawings, notes, design_notes, annotations,
         welds, weld_execution_class, weld_standard, weld_symbol_look, named_selections, gears, collision_shapes, material_contacts,
@@ -759,6 +760,10 @@ fn timeline_steps(
         (doc.point_clouds.is_empty(), "point clouds"),
         (doc.print_faces.is_empty(), "print-face assignments (body.print_face)"),
         (doc.named_views.is_empty(), "named views"),
+        (
+            !doc.individual_history && doc.history_component.is_none() && doc.history_positions.is_empty(),
+            "component history settings and saved positions",
+        ),
         (doc.home_view.is_none(), "the Home view"),
         (doc.saved_sections.is_empty(), "saved section analyses"),
         (doc.cable_routes.is_empty(), "cable routes (route.create)"),
@@ -1557,7 +1562,10 @@ fn timeline_steps(
         }
     }
 
-    if let Some(m) = doc.marker.filter(|m| *m < doc.features.len()) {
+    // A component cursor would roll unrelated parts back in a global replay.
+    if doc.history_component.is_none()
+        && let Some(m) = doc.marker.filter(|m| *m < doc.features.len())
+    {
         out.push(step("timeline.rollback", json!({"position": m})));
     }
     Ok((out, omitted))
