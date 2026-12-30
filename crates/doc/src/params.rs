@@ -281,11 +281,10 @@ impl Document {
 
     /// Every named driven sketch dimension in timeline order (#14426).
     pub fn driven_params(&self) -> Vec<DrivenParam> {
-        let marker = self.marker.unwrap_or(usize::MAX);
         let mut out = Vec::new();
         for (feature_index, f) in self.features.iter().enumerate() {
             let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
-            let active = feature_index < marker && !f.suppressed;
+            let active = !self.rolled_back(feature_index) && !f.suppressed;
             for (cid, name, val, is_angle) in sketch.driven_dimensions() {
                 let value = val.filter(|v| v.is_finite()).map(|v| if is_angle { Value::angle(v) } else { Value::length(v) });
                 out.push(DrivenParam {

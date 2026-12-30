@@ -907,6 +907,26 @@ fn editing_an_older_join_to_object_keeps_its_hidden_to_body_joined() {
     assert_eq!(h.app.session.model.state().bodies.len(), 1, "the hidden target stays joined");
 }
 
+#[test]
+fn component_history_can_freeze_the_picked_height() {
+    let mut h = scene_after(false, |h| {
+        h.app.run("component.create", json!({"name":"B"})).unwrap();
+        let owner = h.app.session.active_component;
+        h.app.run("timeline.roll_to", json!({"history_component":owner})).unwrap();
+    });
+    h.step(&json!({"click":{"handle":"dialog:Extent Type"}})).unwrap();
+    h.step(&json!({"click":{"handle":"dialog:Extent Type:To Object"}})).unwrap();
+    assert!(click(&mut h, |_| Hit::Plane { name: "Lid".into(), point: Vec3::new(5.0, 5.0, 25.0), feature: None }));
+    h.frames(2);
+    assert_eq!(apply_commands(&h.app, dialog(&h)).unwrap()[0].1["to"], json!({"plane":"Lid"}));
+    h.step(&json!({"click":{"handle":"dialog:Link target"}})).unwrap();
+    let commands = apply_commands(&h.app, dialog(&h)).unwrap();
+    let p = &commands[0].1;
+    assert!(p.get("to").is_none());
+    assert!((solidcraft_engine::extrude_reach(&h.app.session, p).unwrap() - 25.0).abs() < 1e-9);
+    h.app.run("solid.extrude", p.clone()).unwrap();
+}
+
 /// The frames that draw one To Object pick ask for its height once, not at every frame: on a
 /// face among complex fillets each answer held the window for seconds (#30787).
 #[test]

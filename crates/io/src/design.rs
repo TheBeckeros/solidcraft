@@ -550,10 +550,10 @@ fn write_container(
     reuse: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     let saved = if matches!(contents, ContainerContents::AsIs) { std::borrow::Cow::Borrowed(doc) } else { doc.with_closed_pattern_seeds()? };
-    // Caches built for the open edit may still show the old copies.
+    // Caches from an unfinished part or an open pattern edit do not describe the saved assembly.
     let (preview, geometry, thumbnail) = match &saved {
-        std::borrow::Cow::Borrowed(_) => (preview, geometry, thumbnail),
-        std::borrow::Cow::Owned(_) => (None, None, None),
+        std::borrow::Cow::Borrowed(_) if !doc.individual_history || doc.marker.is_none() => (preview, geometry, thumbnail),
+        _ => (None, None, None),
     };
     let doc = saved.as_ref();
     doc.render.validate().map_err(invalid)?;
@@ -722,6 +722,7 @@ fn write_container(
     }
     doc.write_identification_slots(&mut metadata).map_err(invalid)?;
     solidcraft_doc::newer_file::restore(doc, &mut metadata);
+    doc.write_history_metadata(&mut metadata);
     doc.plugin_data.write_omissions(&mut metadata);
     let features_text = (!whole && !doc.features.is_empty()).then(|| {
         features_text.push(b']');

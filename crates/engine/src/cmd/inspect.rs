@@ -1071,7 +1071,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
                         note,
                         notice,
                         suppressed: f.suppressed.then_some(true),
-                        rolled_back: (i >= marker).then_some(true),
+                        rolled_back: (s.doc.rolled_back(i)).then_some(true),
                     });
                 }
                 TimelineRow::Full(TimelineEntry {
@@ -1079,7 +1079,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
                     name: f.name.clone(),
                     kind: f.kind.type_name().to_string(),
                     suppressed: f.suppressed,
-                    rolled_back: i >= marker,
+                    rolled_back: s.doc.rolled_back(i),
                     error,
                     error_code,
                     warning,

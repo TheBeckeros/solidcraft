@@ -1710,6 +1710,77 @@ fn add_in(doc: &mut Document, component: u64, name: &str, kind: serde_json::Valu
     doc.feature_mut(id).unwrap().component = component;
 }
 
+/// Independent features for cursor tests. No downstream feature uses the deleted step.
+fn independent_history_fixture() -> Document {
+    let mut doc = Document::new("Independent histories");
+    let plate = doc.add_component(Some("Plate"), 0).unwrap();
+    let rod = doc.add_component(Some("Rod"), 0).unwrap();
+    for (owner, name, x) in [(plate, "Plate", "0"), (rod, "Rod", "20"), (rod, "Slot", "40")] {
+        add_in(
+            &mut doc,
+            owner,
+            name,
+            serde_json::json!({"type": "box", "corner": [x, "0", "0"], "length": "10", "width": "10", "height": "5", "operation": "new_body"}),
+        );
+    }
+    doc
+}
+
+#[test]
+fn individual_history_saves_all_parts_at_end_and_parks_the_local_cursor() {
+    let mut doc = independent_history_fixture();
+    let rod = doc.resolve_component("Rod").unwrap().unwrap();
+    let plate = doc.resolve_component("Plate").unwrap().unwrap();
+    let slot = doc.find_feature("Slot").unwrap().id;
+    let rod_steps = doc.individual_steps(rod);
+    let rod_feature = doc.feature(rod_steps[0]).unwrap().kind.clone();
+
+    doc.set_individual_history(true, Some(rod));
+    doc.marker = doc.feature_index(slot);
+    let new = doc.add_feature_in(rod_feature, Some("Rod copy"), rod).unwrap();
+    assert_eq!(doc.individual_steps(rod), [rod_steps[0], new, slot]);
+    assert!(doc.rolled_back(doc.feature_index(slot).unwrap()));
+    assert!(!doc.rolled_back(doc.feature_index(new).unwrap()));
+    assert!(!doc.rolled_back(doc.feature_index(doc.individual_steps(plate)[0]).unwrap()));
+
+    let saved = doc.to_json_checked().unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(wire.get("marker").is_none());
+    assert!(wire.get("history_component").is_none());
+    let mut reopened = Document::from_json(&saved).unwrap();
+    assert!(reopened.individual_history);
+    assert_eq!(reopened.history_component, None);
+    assert_eq!(reopened.marker, None);
+    assert!(reopened.features.iter().enumerate().all(|(index, _)| !reopened.rolled_back(index)));
+    reopened.select_history(Some(rod));
+    assert_eq!(reopened.marker, reopened.feature_index(slot));
+    reopened.set_individual_history(false, None);
+    assert!(!reopened.individual_history);
+    assert_eq!(reopened.marker, None);
+    assert_eq!(reopened.history_component, None);
+}
+
+#[test]
+fn deleting_a_parked_anchor_keeps_the_next_step_of_the_same_part() {
+    let mut doc = independent_history_fixture();
+    let rod = doc.resolve_component("Rod").unwrap().unwrap();
+    let plate = doc.resolve_component("Plate").unwrap().unwrap();
+    let slot = doc.find_feature("Slot").unwrap().id;
+    let shape = doc.feature(slot).unwrap().kind.clone();
+    doc.add_feature_in(shape.clone(), Some("Plate step after slot"), plate).unwrap();
+    let last_rod = doc.add_feature_in(shape, Some("Rod step after slot"), rod).unwrap();
+
+    doc.set_individual_history(true, Some(rod));
+    doc.marker = doc.feature_index(slot);
+    doc.select_history(Some(plate));
+    doc.delete_feature(slot).unwrap();
+    doc.select_history(Some(rod));
+
+    assert_eq!(doc.marker, doc.feature_index(last_rod));
+    assert!(doc.rolled_back(doc.feature_index(last_rod).unwrap()));
+    assert!(doc.individual_steps(plate).iter().all(|id| !doc.rolled_back(doc.feature_index(*id).unwrap())));
+}
+
 /// A plate in one component, then a rod in another, slotted by a box cut patterned round it.
 fn two_parts(slot_targets: &[&str]) -> Document {
     let mut doc = Document::new("two parts");

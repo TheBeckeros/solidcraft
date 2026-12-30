@@ -2500,8 +2500,8 @@ fn model_feature_indices(app: &SolveApp, component: u64, sketches: bool) -> Vec<
             .doc
             .features
             .iter()
-            .take(app.session.doc.marker.unwrap_or(app.session.doc.features.len()))
             .enumerate()
+            .filter(|(i, _)| !app.session.doc.rolled_back(*i))
             .filter_map(|(i, f)| {
                 let kind = if sketches { matches!(f.kind, FeatureKind::Sketch { .. }) } else { f.kind.is_construction() };
                 (f.component == component && kind).then_some(i)
@@ -2684,9 +2684,13 @@ pub(crate) fn prune_reveals(app: &mut SolveApp) {
         let source = app.tree.reveal_source.as_ref().filter(|source| source.body == *body);
         let removed = source.is_some_and(|source| source.session != app.session.uid || app.session.doc.feature(source.creator).is_none());
         let evaluated = match source {
-            Some(source) => app.session.doc.features.iter().enumerate().any(|(index, feature)| {
-                feature.id == source.creator && !feature.suppressed && app.session.doc.marker.is_none_or(|marker| index < marker)
-            }),
+            Some(source) => app
+                .session
+                .doc
+                .features
+                .iter()
+                .enumerate()
+                .any(|(index, feature)| feature.id == source.creator && !feature.suppressed && !app.session.doc.rolled_back(index)),
             None => app.session.doc.marker.is_none() && !app.session.doc.features.iter().any(|feature| feature.suppressed),
         };
         // A refused feature can temporarily remove a body from evaluation too. Its pending

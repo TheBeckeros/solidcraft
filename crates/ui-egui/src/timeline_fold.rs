@@ -353,6 +353,12 @@ fn set_open(app: &mut SolveApp, key: &str, open: bool) {
 /// it, and a feature owned elsewhere that changed one of their bodies (#25288). The whole design
 /// when the bar is not narrowed to one component.
 pub(crate) fn component_view(app: &SolveApp) -> View {
+    if crate::timeline::assembly_overview(app) {
+        return View::of(&app.session.doc, Some(&HashSet::new()), true);
+    }
+    if app.session.doc.history_component.is_some() && crate::timeline_scope::shown(app).is_some() {
+        return owned_view(app);
+    }
     let doc = &app.session.doc;
     let within = crate::timeline_scope::shown(app).map(|c| crate::timeline_scope::components_within(app, c));
     let shared = within.as_ref().map(|components| crate::timeline_scope::shared_feature_ids(app, components));
@@ -363,6 +369,9 @@ pub(crate) fn component_view(app: &SolveApp) -> View {
 /// marker act on. A cut another component owns shows in this component's bar, but only its own
 /// component deletes it (#25288).
 pub(crate) fn owned_view(app: &SolveApp) -> View {
+    if let Some(owner) = app.session.doc.history_component {
+        return View::of(&app.session.doc, Some(&HashSet::from([owner])), true);
+    }
     let within = crate::timeline_scope::shown(app).map(|c| crate::timeline_scope::components_within(app, c));
     View::of(&app.session.doc, within.as_ref(), app.tree.history_show_hidden)
 }

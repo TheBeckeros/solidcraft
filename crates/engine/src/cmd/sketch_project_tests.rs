@@ -10345,6 +10345,62 @@ fn offset_curve_from_an_imported_ellipse_rim_lies_its_distance_away() {
     );
 }
 
+#[test]
+fn individual_history_project_later_component_then_move_and_project_again() {
+    for linked in [false, true] {
+        let mut s = Session::default();
+        let receiver = run(&mut s, "component.create", json!({"name":"Receiver","parent":0}));
+        run(&mut s, "solid.box", json!({"length":4,"width":4,"height":4,"body_name":"ReceiverBody"}));
+        let source = run(&mut s, "component.create", json!({"name":"Source","parent":0,"grounded":false}));
+        run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"SourceBody"}));
+        run(&mut s, "timeline.roll_to", json!({"individual_history":true}));
+        run(&mut s, "component.activate", json!({"component":receiver["component"]}));
+        run(&mut s, "timeline.roll_to", json!({"part_position":0}));
+        run(&mut s, "sketch.create", json!({"name":"Target","plane":"XY"}));
+        let project = |s: &mut Session, point, link| {
+            run(
+                s,
+                "sketch.project",
+                json!({
+                    "refs":[{"body":"SourceBody","path":[source["occurrence"]],"vertex":point}],
+                    "projection_link":link
+                }),
+            );
+        };
+        project(&mut s, [10, 10, 10], linked);
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "component.activate", json!({"component":0}));
+        run(&mut s, "occurrence.move", json!({"occurrence":source["occurrence"],"translate":[20,0,7]}));
+        run(&mut s, "component.activate", json!({"component":receiver["component"]}));
+        run(&mut s, "sketch.edit", json!({"sketch":"Target"}));
+        project(&mut s, [20, 10, 17], false);
+        run(&mut s, "sketch.finish", json!({}));
+        let sketch = run(&mut s, "sketch.inspect", json!({"sketch":"Target"}));
+        assert_eq!(sketch["links"].as_array().unwrap().len(), usize::from(linked), "{sketch}");
+        let points = sketch["points"].as_array().unwrap();
+        for x in [if linked { 30.0 } else { 10.0 }, 20.0] {
+            assert!(
+                points.iter().any(|point| {
+                    let at = &point["at"];
+                    at[0].as_f64().zip(at[1].as_f64()).is_some_and(|(a, b)| (a - x).abs() < 1e-8 && (b - 10.0).abs() < 1e-8)
+                }),
+                "expected point at [{x}, 10]: {sketch}"
+            );
+        }
+        if linked {
+            run(&mut s, "component.activate", json!({"component":source["component"]}));
+            run(&mut s, "sketch.create", json!({"name":"Reverse","plane":"XY"}));
+            let before = s.doc.to_json();
+            let pick = json!({"refs":[{"body":"ReceiverBody","path":[receiver["occurrence"]],"vertex":[4,4,4]}],"projection_link":true});
+            let err = s.execute("sketch.project", &pick).unwrap_err().to_string();
+            assert!(err.contains("Circular reference"), "{err}");
+            assert_eq!(before, s.doc.to_json());
+            let mut independent = pick;
+            independent["projection_link"] = json!(false);
+            run(&mut s, "sketch.project", independent);
+        }
+    }
+}
 /// The three fit-point sections supplied by @thocsmith. Endpoint expectations come from
 /// crossing the source profiles with z = 15, independently of the loft's section curves.
 #[test]

@@ -750,7 +750,7 @@ fn copied_parts<'a>(
 
 /// The features suppressed before the marker.
 fn suppressed_features(doc: &Document) -> impl Iterator<Item = &crate::Feature> + '_ {
-    doc.features.iter().take(doc.marker.unwrap_or(usize::MAX)).filter(|f| f.suppressed)
+    doc.history_features().filter(|f| f.suppressed)
 }
 
 /// The links whose own feature is suppressed, by the linked component: nothing of the linked design

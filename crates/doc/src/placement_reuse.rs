@@ -1356,6 +1356,9 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         params,
         features,
         marker,
+        history_component,
+        individual_history,
+        history_positions: _,
         // `next_id` only hands out ids: every field whose values it numbers is compared here,
         // so a placement that takes an id leaves every evaluation input as it was (#1147).
         next_id: _,
@@ -1461,6 +1464,8 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         && (features.shared_with(&b.features)
             || (features.len() == b.features.len() && features.iter().zip(&b.features).all(|(a, b)| same_feature(a, b))))
         && *marker == b.marker
+        && *history_component == b.history_component
+        && *individual_history == b.individual_history
         && *reserved_body_names == b.reserved_body_names
         && *first_box_picks == b.first_box_picks
         && (components.shared_with(&b.components)

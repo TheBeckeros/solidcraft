@@ -1350,6 +1350,19 @@ pub struct PlayPreview {
     pub warm: Option<WarmStart>,
 }
 
+impl SketchEntry {
+    /// A live reference can move the edited part past a sibling during the edit.
+    /// Interpret the original cursor against each snapshot's own replay order.
+    fn return_position(&self, doc: &Document, marker: Option<usize>) -> Option<usize> {
+        let start = marker?;
+        if !self.doc.individual_history || self.doc.history_component.is_none() {
+            return marker.filter(|m| *m < doc.features.len());
+        }
+        let anchor = self.doc.features.iter().skip(start).find(|f| Some(f.component) == self.doc.history_component)?;
+        doc.features.iter().position(|f| f.id == anchor.id)
+    }
+}
+
 /// Where the open sketch was entered (`sketch.create`, `sketch.edit`): the design before it and
 /// the undo history then, so `sketch.cancel` can tell the entry still describes the history.
 #[derive(Clone, Debug)]
@@ -4178,7 +4191,10 @@ impl Session {
     /// The marker an active temporary sketch edit returns to. `Some(None)` means the end of
     /// the timeline; `None` means this sketch was opened without a temporary rollback.
     pub fn sketch_restore_marker(&self) -> Option<Option<usize>> {
-        self.sketch_entry.as_ref().filter(|entry| Some(entry.sketch) == self.active_sketch).and_then(|entry| entry.restore_marker)
+        self.sketch_entry
+            .as_ref()
+            .filter(|entry| Some(entry.sketch) == self.active_sketch)
+            .and_then(|entry| entry.restore_marker.map(|m| entry.return_position(&self.doc, m)))
     }
 
     /// Live-model evaluations since this session started. For the engine's tests in tests/unit/.
@@ -6005,7 +6021,6 @@ impl Session {
             return Vec::new();
         }
         let mut restored = Vec::new();
-        let active = doc.marker.unwrap_or(doc.features.len()).min(doc.features.len());
         let holds = |other: &solidcraft_doc::Feature, base: &str| other.body_names.iter().chain(&other.kept_names).any(|name| name == base);
         for feature in &doc.features {
             if matches!(feature.kind, solidcraft_doc::FeatureKind::Import { .. }) {
@@ -6022,7 +6037,7 @@ impl Session {
                     let Some(base) = requested.get(index).filter(|name| !name.is_empty()) else { continue };
                     // An active body outside the alternatives keeps the name: evaluation would not
                     // give it to this feature, so restoring it would only rebuild for nothing.
-                    let held_by_active = doc.features.iter().take(active).any(|other| {
+                    let held_by_active = doc.history_features().any(|other| {
                         other.id != feature.id
                             && !other.suppressed
                             && holds(other, base)
@@ -6638,7 +6653,6 @@ impl Session {
         if self.model.is_stale() {
             return out;
         }
-        let limit = self.doc.marker.unwrap_or(self.doc.features.len()).min(self.doc.features.len());
         for (index, f) in self.doc.features.iter().enumerate() {
             let sources = cmd::copy_sources_of(self, Some(f.id), &f.kind);
             let is_feature_move_copy =
@@ -6648,7 +6662,11 @@ impl Session {
             }
             let active_pairs = sources
                 .as_deref()
-                .filter(|_| index < limit && !f.suppressed && self.model.result(f.id).is_some_and(|r| r.error.is_none() && !r.skipped && !r.stale))
+                .filter(|_| {
+                    !self.doc.rolled_back(index)
+                        && !f.suppressed
+                        && self.model.result(f.id).is_some_and(|r| r.error.is_none() && !r.skipped && !r.stale)
+                })
                 .and_then(|sources| cmd::copy_pairs_for(self, f.id, sources).map(|pairs| pairs.into_iter().collect()));
             out.insert(f.id, (active_pairs, f.body_names.clone()));
         }
@@ -6666,12 +6684,9 @@ impl Session {
         if self.model.is_stale() || previous_copies.is_empty() {
             return false;
         }
-        let limit = self.doc.marker.unwrap_or(self.doc.features.len()).min(self.doc.features.len());
         let candidates: Vec<(u64, Vec<String>)> = self
             .doc
-            .features
-            .iter()
-            .take(limit)
+            .history_features()
             .filter(|f| !f.suppressed && previous_copies.contains_key(&f.id))
             .filter_map(|f| Some((f.id, cmd::copy_sources_of(self, Some(f.id), &f.kind)?)))
             .collect();
@@ -8227,7 +8242,7 @@ impl Session {
         self.sketching_view = self.historical_sketch_owner(c.active_sketch, c.sketching_view);
         self.active_sketch = c.active_sketch.filter(|_| self.sketching_view.is_some());
         if self.active_sketch.is_none()
-            && let Some(marker) = c.sketch_entry.as_ref().and_then(|entry| entry.restore_marker)
+            && let Some(marker) = c.sketch_entry.as_ref().and_then(|entry| entry.restore_marker.map(|m| entry.return_position(&self.doc, m)))
         {
             let marker = marker.filter(|position| *position < self.doc.features.len());
             if self.doc.marker != marker {
@@ -10050,7 +10065,7 @@ impl Session {
             if id == "timeline.redefine"
                 && let Some(fid) = r.get("feature").and_then(Value::as_u64)
                 && let Some(idx) = self.doc.feature_index(fid)
-                && self.doc.marker.is_some_and(|m| m <= idx)
+                && self.doc.rolled_back(idx)
             {
                 self.doc_mut().marker = Some(idx + 1);
                 self.refresh();
@@ -10695,6 +10710,9 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         user_parameter_groups,
         features: _,
         marker,
+        history_component,
+        history_positions,
+        individual_history,
         next_id,
         reserved_body_names,
         first_box_picks,
@@ -10780,6 +10798,9 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *text_params == b.text_params
         && *user_parameter_groups == b.user_parameter_groups
         && *marker == b.marker
+        && *history_component == b.history_component
+        && *history_positions == b.history_positions
+        && *individual_history == b.individual_history
         && *next_id == b.next_id
         && *reserved_body_names == b.reserved_body_names
         && *first_box_picks == b.first_box_picks

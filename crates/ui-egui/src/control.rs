@@ -1197,10 +1197,9 @@ fn origin_shown_for(session: &solidcraft_engine::Session, preferences: &crate::p
 /// that sketch removes its feature, which is what shows the Origin again.
 pub(crate) fn automatic_origin_shown(session: &solidcraft_engine::Session) -> bool {
     use solidcraft_engine::doc::FeatureKind;
-    let reach = session.doc.marker.unwrap_or(usize::MAX);
     session.model.state().bodies.is_empty()
         && session.active_sketch.is_none()
-        && !session.doc.features.iter().take(reach).any(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
+        && !session.doc.history_features().any(|f| matches!(f.kind, FeatureKind::Sketch { .. }))
 }
 
 /// [`view_png`] for a background design tab.

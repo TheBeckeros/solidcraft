@@ -2595,7 +2595,6 @@ impl Model {
                 }
             }
         }
-        let marker = doc.marker.unwrap_or(usize::MAX);
         let constructions = super::construction_indices(doc);
         let build = build_digest(kernel::rigor::for_design(doc.certify_geometry));
         let ctx = context_digest(doc, &vals) ^ validation_digest(validation) ^ heal_digest(heal) ^ build;
@@ -2637,7 +2636,7 @@ impl Model {
             // After a state the file left out, the saved one is taken: `evaluate` works that state
             // out, checks the fingerprints after it, and evaluates again from one that differs.
             prev = if exact {
-                chain_fingerprint(eval_doc, &vals, f, prev, i >= marker, &import_digests, Some(&before), &constructions, &feature_components)
+                chain_fingerprint(eval_doc, &vals, f, prev, doc.rolled_back(i), &import_digests, Some(&before), &constructions, &feature_components)
             } else {
                 saved
             };
@@ -2645,7 +2644,7 @@ impl Model {
             // An old sheet feature may have cleared a different sheet's export warning.
             // Only a read-only link recovering another build's solids needs no such check.
             if r.get("id").and_then(Json::as_u64) != Some(f.id)
-                || (saved != prev && (fingerprints_match || (!final_only && i < marker && super::sheet_after_unsupported_edit(f, &before))))
+                || (saved != prev && (fingerprints_match || (!final_only && !doc.rolled_back(i) && super::sheet_after_unsupported_edit(f, &before))))
             {
                 return Err(bad("saved model: the document changed"));
             }
@@ -2751,7 +2750,7 @@ impl Model {
                 unchecked: None,
                 unretried: false,
             };
-            skipped_matches_doc &= result.skipped == (f.suppressed || i >= marker);
+            skipped_matches_doc &= result.skipped == (f.suppressed || doc.rolled_back(i));
             // A model saved before every member laid along lines was recorded (#4003), jointed ones
             // and pieces of split lines included, needs reevaluation for trims. Path bodies
             // intentionally emit no such record.
@@ -2804,7 +2803,7 @@ impl Model {
                 before = result.state.clone();
                 if result.error.is_none()
                     && !result.unkept_error
-                    && i < marker
+                    && !doc.rolled_back(i)
                     && !f.suppressed
                     && let Some(s) = stepper.as_mut()
                 {
@@ -2942,7 +2941,7 @@ impl Model {
                     }
                     let prev_state = before;
                     before = r.state.clone();
-                    if i < marker
+                    if !doc.rolled_back(i)
                         && !f.suppressed
                         && let Some(s) = cache_stepper.as_mut()
                     {
@@ -2998,10 +2997,13 @@ fn doc_evaluation_digest(
     ctx: u64,
     feature_fingerprints: impl Iterator<Item = u64>,
 ) -> u64 {
-    let marker = doc.marker.unwrap_or(usize::MAX);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     ctx.hash(&mut h);
     doc.marker.hash(&mut h);
+    doc.history_component.hash(&mut h);
+    if doc.individual_history {
+        doc.individual_history.hash(&mut h);
+    }
     doc.reserved_body_names.hash(&mut h);
     doc.components.len().hash(&mut h);
     for c in &doc.components {
@@ -3020,7 +3022,7 @@ fn doc_evaluation_digest(
     doc.features.len().hash(&mut h);
     let mut prev_static = 0u64;
     for (i, (f, saved_fp)) in doc.features.iter().zip(feature_fingerprints).enumerate() {
-        prev_static = fingerprint(doc, prev_static, f, vals, i >= marker, import_digests);
+        prev_static = fingerprint(doc, prev_static, f, vals, doc.rolled_back(i), import_digests);
         prev_static.hash(&mut h);
         turns_digest(doc, vals, f).hash(&mut h);
         blend_suppressed_makers_digest(doc, f).hash(&mut h);

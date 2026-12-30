@@ -444,6 +444,16 @@ pub(in crate::cmd) fn anchor_mut(mut plane: &mut PlaneRef) -> Option<&mut solidc
     }
 }
 
+/// A new face attachment in individual history reads the selected occurrence's current
+/// placement. Existing captures keep their pins until the user redefines the sketch plane.
+pub(in crate::cmd) fn follow_individual_face(doc: &solidcraft_doc::Document, plane: &mut PlaneRef) {
+    if doc.individual_history
+        && let Some(anchor) = anchor_mut(plane)
+    {
+        anchor.placement = None;
+    }
+}
+
 /// Occurrence `id`'s entry of `pending_moves` is an exploded view's placement, not a move of the
 /// user's own: still the one `explode.show` put there ([`Session::uncaptured_moves`]).
 pub(crate) fn view_entry(s: &Session, id: u64) -> bool {

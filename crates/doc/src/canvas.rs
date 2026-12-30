@@ -371,8 +371,8 @@ impl crate::Document {
     /// Whether `c` follows a sketch the timeline is rolled back past (#24326): the canvas takes
     /// its place in history from that sketch, so it is not shown until the sketch is.
     pub fn canvas_rolled_back(&self, c: &Canvas) -> bool {
-        let (Some(anchor), Some(marker)) = (&c.anchor, self.marker) else { return false };
-        self.feature_index(anchor.sketch).is_some_and(|i| i >= marker)
+        let (Some(anchor), Some(_)) = (&c.anchor, self.marker) else { return false };
+        self.feature_index(anchor.sketch).is_some_and(|i| self.rolled_back(i))
     }
 
     /// The names of the canvases that take their size and place from a sketch of this design that

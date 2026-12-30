@@ -671,13 +671,12 @@ pub(crate) fn select_found(app: &mut SolveApp) {
                         }
                     }
                     let doc = &app.session.doc;
-                    let before_marker = doc.marker.unwrap_or(doc.features.len());
                     for g in
                         doc.browser_groups.iter().filter(|g| matches!(g.folder.as_str(), "sketches" | "construction") && doc.group_within(g.id, id))
                     {
                         for key in g.item_keys() {
                             let Ok(fid) = key.parse::<u64>() else { continue };
-                            let Some(feat) = doc.features.iter().take(before_marker).find(|feat| feat.id == fid) else { continue };
+                            let Some(feat) = doc.history_features().find(|feat| feat.id == fid) else { continue };
                             if matches!(feat.kind, FeatureKind::Sketch { .. }) {
                                 if features.insert(fid) {
                                     items.push(Sel::Feature { id: fid });

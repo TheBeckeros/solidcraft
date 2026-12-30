@@ -24,7 +24,7 @@ pub(crate) fn profile_frame(doc: &Document, feature: &crate::Feature, sketch: u6
     let mut frames: std::collections::BTreeMap<&str, (u64, Mat)> =
         feature.body_names.iter().map(|name| (name.as_str(), (feature.component, crate::IDENTITY))).collect();
     let start = doc.feature_index(feature.id)?.saturating_add(1);
-    for step in doc.features.iter().take(doc.marker.unwrap_or(usize::MAX)).skip(start).filter(|step| !step.suppressed) {
+    for (_, step) in doc.features.iter().enumerate().skip(start).filter(|(i, step)| !doc.rolled_back(*i) && !step.suppressed) {
         let crate::FeatureKind::BodyTransfer { bodies, from, to, transform } = &step.kind else { continue };
         for name in bodies {
             if let Some((component, frame)) = frames.get_mut(name.as_ref()) {

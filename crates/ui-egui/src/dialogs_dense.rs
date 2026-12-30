@@ -1248,7 +1248,8 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
             let mut fields = Vec::new();
             fields.extend([
                 Field::segments("filter", tr!("ui.sketch_intersect_selection_filter"), &mut selected, &["Geometry", "Bodies"], &[]),
-                Field::toggle("projection_link", tr!("ui.sketch_intersect_projection_link"), projection_link),
+                Field::toggle("projection_link", tr!("ui.sketch_intersect_projection_link"), projection_link)
+                    .with_help(tr!("ui.history_project_tip")),
                 Field::toggle("construction", tr!("ui.construction"), construction),
             ]);
             render(host, fields);
@@ -1286,7 +1287,7 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
                 [Field::accessory("edit_parameter", crate::tool_form::Accessory::InitialFocus { label: name, text: expr, expression: true })],
             );
         }
-        Kind::Extrude { distance, direction, operation, auto_op, smart, distance2, to_offset, all, all2, to_offset2, .. } => {
+        Kind::Extrude { distance, direction, operation, auto_op, smart, distance2, to_offset, all, all2, to_offset2, thin, offset_start, .. } => {
             let mut name = d.extra.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             let old_name = name.clone();
             let reversed = matches!(*direction, 1 | TWO_SIDES_REVERSED);
@@ -1343,6 +1344,16 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
             match extent {
                 0 => enter |= render(host, [Field::expr("distance", "Distance", distance, "")]),
                 1 => {
+                    if app.session.doc.history_component.is_some() && !*thin && !*offset_start && *direction < 2 {
+                        let mut linked = !d.mode_drafts.fixed_height;
+                        enter |= render(
+                            host,
+                            [Field::toggle("link_target", tr!("ui.history_link_target"), &mut linked).with_help(tr!("ui.history_target_tip"))],
+                        );
+                        d.mode_drafts.fixed_height = !linked;
+                    } else {
+                        d.mode_drafts.fixed_height = false;
+                    }
                     let before = d.extra.get("extend_to_face").and_then(Value::as_bool).unwrap_or(false);
                     let mut extend = before;
                     enter |= render(

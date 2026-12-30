@@ -10754,6 +10754,7 @@ pub(crate) fn to_object_on(inputs: &[SelInput]) -> bool {
 pub(crate) struct ModeDrafts {
     picks: std::collections::BTreeMap<&'static str, SelInput>,
     extend_to_face: Option<Value>,
+    fixed_height: bool,
     second_to_object: bool,
     /// Patch and Boundary Surface: what decides Fullness and stands in `extra`.
     pub(crate) kept_shape: crate::dialogs_surface::KeptShape,
@@ -13112,7 +13113,26 @@ fn feature_commands(app: &SolveApp, d: &Dialog, preview: bool) -> Result<Vec<(St
             }
             let mut out = Vec::new();
             let (sketch, idx) = profiles();
-            let profile = (!sketch.is_null()).then(|| ("solid.extrude".to_string(), with(json!({"sketch": sketch, "profiles": idx}))));
+            let mut profile = (!sketch.is_null()).then(|| ("solid.extrude".to_string(), with(json!({"sketch": sketch, "profiles": idx}))));
+            if d.mode_drafts.fixed_height && to_object_on(&d.inputs) && s.doc.history_component.is_some() {
+                if *offset_start
+                    || *direction >= 2
+                    || object_on(&d.inputs, FROM_OBJECT)
+                    || sels(d, 0).iter().any(|pick| matches!(pick, Sel::Face { .. }))
+                    || (!to_offset.trim().is_empty() && s.doc.eval(to_offset, ValueKind::Length).ok() != Some(0.0))
+                {
+                    return Err(tr!("ui.history_target_tip").to_string());
+                }
+                let (_, params) = profile.as_mut().ok_or_else(|| tr!("ui.history_target_tip").to_string())?;
+                let reach = solidcraft_engine::extrude_reach(s, params).ok_or_else(|| tr!("ui.history_target_tip").to_string())?;
+                if let Some(fields) = params.as_object_mut() {
+                    for key in ["to", "to_offset", "extend_to_face", "to_body_apart"] {
+                        fields.remove(key);
+                    }
+                }
+                params["distance"] = json!(format!("{} mm", reach.abs()));
+                params["direction"] = json!(if reach < 0.0 { "negative" } else { "positive" });
+            }
             // A new extrude runs its picked faces before its profiles: the profiles' extrude can
             // cover a picked face, which is then gone when its own extrude looks for it (#3926).
             // An edit rebuilds the profiles' extrude, so that one stays first.

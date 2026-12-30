@@ -348,15 +348,14 @@ impl Walk<'_> {
             self.hit(Kind::Body, &b.name, item, path);
         }
         // Features after the history marker are not in the browser's folders, so not found either.
-        let before_marker = s.doc.marker.unwrap_or(s.doc.features.len());
-        for f in s.doc.features.iter().take(before_marker).filter(|f| f.component == component) {
+        for f in s.doc.history_features().filter(|f| f.component == component) {
             if matches!(f.kind, FeatureKind::Sketch { .. }) {
                 self.hit(Kind::Sketch, &f.name, || (f.id.to_string(), Some(Sel::Feature { id: f.id })), path);
             } else if f.kind.is_construction() {
                 self.hit(Kind::Construction, &f.name, || (f.id.to_string(), Some(construction_sel(f))), path);
             }
         }
-        for f in s.doc.features.iter().take(before_marker).filter(|f| f.component == component) {
+        for f in s.doc.history_features().filter(|f| f.component == component) {
             if !matches!(f.kind, FeatureKind::Sketch { .. }) && !f.kind.is_construction() {
                 self.hit(Kind::Feature, &f.name, || (f.id.to_string(), Some(Sel::Feature { id: f.id })), path);
             }

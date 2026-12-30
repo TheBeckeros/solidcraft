@@ -2820,7 +2820,20 @@ impl SolveApp {
             }
             reply
         });
-        self.after_command(id, &params, revision, selected_before, r)
+        let reply = self.after_command(id, &params, revision, selected_before, r)?;
+        // Once opted in, activating another part must move the cursor before the next
+        // timeline click. The root is an overview, not a request to disable local history.
+        if matches!(id, "component.activate" | "component.activate.parent" | "component.create")
+            && let Some(local) = self.session.doc.history_component
+            && self.session.active_sketch.is_none()
+        {
+            let owner = self.session.active_component;
+            if owner != 0 && owner != local {
+                self.run("timeline.roll_to", json!({"history_component":owner}))?;
+            }
+            self.tree.timeline_scope = if owner == 0 { timeline_scope::Scope::All } else { timeline_scope::Scope::Follow };
+        }
+        Ok(reply)
     }
 
     /// Commit already prepared rendering through the same window post-hooks,
@@ -5200,6 +5213,9 @@ impl SolveApp {
         // A non-finite point (over the control channel) keeps the first edge.
         self.edit_anchor_hint = at.filter(|p| p.is_finite()).map(|p| (id, p));
         dialogs::cancel(self);
+        if !self.follow_history_owner(id) {
+            return;
+        }
         // A feature edited in a contextual environment (a sketch, a Form) opens it there.
         if let Some(env) = self.session.doc.feature(id).and_then(|f| environment::for_feature(&f.kind)) {
             env.enter_feature(self, id);
@@ -5337,6 +5353,26 @@ impl SolveApp {
         self.open_sketch(id, placement, view, SketchOpen::Edit);
     }
 
+    /// An editor rolls back to its own feature. Never apply that position to a different part.
+    fn follow_history_owner(&mut self, id: u64) -> bool {
+        if self.session.doc.individual_history {
+            let Some(owner) = self.session.doc.feature(id).map(|f| f.component) else { return false };
+            if owner == self.session.active_component && (owner == 0 || self.session.doc.history_component == Some(owner)) {
+                return true;
+            }
+            return self.close_editor_for_history().is_ok() && self.run("component.activate", json!({"component": owner})).is_ok();
+        }
+        let Some(local) = self.session.doc.history_component else { return true };
+        let Some(owner) = self.session.doc.feature(id).map(|f| f.component) else { return false };
+        if local == owner {
+            return true;
+        }
+        if self.close_editor_for_history().is_err() {
+            return false;
+        }
+        self.run("timeline.roll_to", json!({"history_component": owner})).is_ok()
+    }
+
     /// A sketch past the marker or suppressed has no geometry to edit without moving the marker.
     /// Finishing a rolled-back sketch or feature edit would restore its temporary marker.
     pub(crate) fn can_edit_sketch_in_place(&self, id: u64) -> bool {
@@ -5348,7 +5384,7 @@ impl SolveApp {
     }
 
     pub(crate) fn open_sketch(&mut self, id: u64, placement: Option<(u64, &[u64])>, view: Option<u64>, how: SketchOpen) {
-        if how == SketchOpen::InPlace && !self.can_edit_sketch_in_place(id) {
+        if (how == SketchOpen::InPlace && !self.can_edit_sketch_in_place(id)) || !self.follow_history_owner(id) {
             return;
         }
         let activate = |app: &mut Self| {

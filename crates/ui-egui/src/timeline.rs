@@ -24,7 +24,7 @@ use std::sync::Arc;
 /// window's flag is the fallback for a layout without a History instance yet. While History is
 /// shown inside the Browser, the separate timeline bar is hidden.
 pub(crate) fn panel_open(app: &SolveApp) -> bool {
-    if app.preferences.history_in_browser {
+    if assembly_overview(app) || app.preferences.history_in_browser {
         return false;
     }
     app.panel_runtime()
@@ -32,9 +32,17 @@ pub(crate) fn panel_open(app: &SolveApp) -> bool {
         .unwrap_or(app.ui.show_timeline)
 }
 
+/// The assembly owns no part cursor, independent of the dock position or selection.
+pub(crate) fn assembly_overview(app: &SolveApp) -> bool {
+    app.session.doc.individual_history && app.session.doc.history_component.is_none()
+}
+
 /// Apply transport actions from the current marker; endpoints stay bounded, including an
 /// empty design. All orientations reach the same rollback command.
 pub(crate) fn run_transport(app: &mut SolveApp, control: crate::ui_kit::HistoryTransport) {
+    if assembly_overview(app) {
+        return;
+    }
     // A step moves from the marker the design has, not the one an open editor rolled to (#10688).
     if app.close_editor_for_history().is_err() {
         return;
@@ -89,6 +97,9 @@ fn step_position(app: &SolveApp, marker: usize, control: crate::ui_kit::HistoryT
 /// marker is at that end.
 pub(crate) fn transport_effect(app: &SolveApp, control: crate::ui_kit::HistoryTransport) -> Result<(), Option<String>> {
     transport_availability(app, control).map_err(Some)?;
+    if assembly_overview(app) {
+        return Err(None);
+    }
     if control == crate::ui_kit::HistoryTransport::Play {
         return Ok(());
     }
@@ -164,6 +175,9 @@ fn transport_view(app: &SolveApp) -> crate::timeline_fold::View {
                 && section.tabs.iter().any(|instance| instance.0 == "history")
         })
     });
+    if doc.history_component.is_some() {
+        return crate::timeline_fold::owned_view(app);
+    }
     if app.preferences.history_in_browser || !app.preferences.history_steps_component {
         return crate::timeline_fold::View::of(doc, None, true);
     }
@@ -173,6 +187,23 @@ fn transport_view(app: &SolveApp) -> crate::timeline_fold::View {
     crate::timeline_fold::component_view(app)
 }
 
+/// Both the Browser and History offer the same explicit switch. The root restores global history.
+pub(crate) fn history_scope_item(app: &SolveApp, owner: u64) -> Option<Item> {
+    let doc = &app.session.doc;
+    if owner == 0 && doc.history_component.is_none() {
+        let label = if doc.individual_history { tr!("ui.history_use_design") } else { tr!("ui.history_individual") };
+        return Some(Item::action("ui.historyScope", &label, "rollback").with(json!({"individual_history": !doc.individual_history})));
+    }
+    let (label, target) = if owner == 0 || doc.history_component == Some(owner) {
+        doc.history_component?;
+        (tr!("ui.history_use_design").to_string(), 0)
+    } else {
+        doc.components.iter().find(|c| c.id == owner && !c.metadata.is_virtual())?;
+        (tr!("ui.history_use_component", name = &crate::timeline_fold::name(app, owner)), owner)
+    };
+    Some(Item::action("ui.historyScope", &label, "rollback").with(json!({"history_component":target})))
+}
+
 /// The History controls' menu: shows or hides the Play button, and — when the design marks any
 /// component out of the bar — shows or hides those components' entries (#10393); then Clear
 /// History, greyed out while the History shows nothing to delete (#15969).
@@ -180,6 +211,10 @@ pub(crate) fn transport_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let show = !app.preferences.history_play_button;
     let label = if show { tr!("ui.history_play_button_show") } else { tr!("ui.history_play_button_hide") };
     let mut items = vec![crate::ui_kit::Item::action("ui.historyPlayButton", label, "timeline_play").with(json!({ "show": show }))];
+    if let Some(owner) = crate::timeline_scope::focus(app).filter(|c| Some(*c) != app.session.doc.history_component) {
+        items.extend(history_scope_item(app, owner));
+    }
+    items.extend(history_scope_item(app, 0));
     if app.session.doc.components.iter().any(|c| c.history_hidden) {
         let show_hidden = !app.tree.history_show_hidden;
         let label = if show_hidden { tr!("ui.history_show_hidden") } else { tr!("ui.history_hide_hidden") };
@@ -897,7 +932,11 @@ pub(crate) fn suppress_selected(app: &SolveApp, id: u64) -> Option<(String, Valu
 /// when the timeline shows some of the design's features.
 fn features_from(app: &SolveApp, from: usize, shown: Option<&[usize]>) -> Vec<u64> {
     let features = app.session.doc.features.iter().enumerate().skip(from);
-    features.filter(|(i, _)| shown.is_none_or(|shown| shown.binary_search(i).is_ok())).map(|(_, f)| f.id).collect()
+    features
+        .filter(|(_, f)| app.session.doc.history_component.is_none_or(|c| c == f.component))
+        .filter(|(i, _)| shown.is_none_or(|shown| shown.binary_search(i).is_ok()))
+        .map(|(_, f)| f.id)
+        .collect()
 }
 
 /// In the menu of a feature after the history marker (feature `id` at design position
@@ -908,7 +947,7 @@ fn features_from(app: &SolveApp, from: usize, shown: Option<&[usize]>) -> Vec<u6
 /// partly on the selection and partly beyond it is hard to read. Nor when the feature itself is
 /// all it would delete: Delete beside it does the same (#23191).
 fn after_marker(app: &SolveApp, id: u64, index: usize, marker: usize, shown: Option<&[usize]>) -> Option<(String, Vec<u64>)> {
-    if index < marker || menu_targets(app, id).len() > 1 {
+    if index < marker || !app.session.doc.rolled_back(index) || menu_targets(app, id).len() > 1 {
         return None;
     }
     let ids = features_from(app, marker, shown);
@@ -1147,7 +1186,7 @@ pub(crate) fn feature_status(app: &SolveApp, id: u64) -> Option<Status> {
 /// The mark of the feature at `index` in the history, given how to find its result.
 pub(crate) fn status_at<'a>(app: &SolveApp, index: usize, result: impl FnOnce() -> Option<&'a FeatureResult>) -> Option<Status> {
     let feature = app.session.doc.features.get(index)?;
-    if feature.suppressed || app.session.doc.marker.is_some_and(|marker| index >= marker) {
+    if feature.suppressed || app.session.doc.rolled_back(index) {
         return None;
     }
     let result = result()?;
@@ -1770,7 +1809,11 @@ pub(crate) fn tick_playback(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     if now >= playback.next_at {
-        playback.position = position.saturating_add(1).min(n);
+        playback.position = if app.session.doc.history_component.is_some() {
+            step_position(app, position, crate::ui_kit::HistoryTransport::Forward).filter(|&p| p > position).unwrap_or(n)
+        } else {
+            position.saturating_add(1).min(n)
+        };
         if app.run_heavy("timeline.roll_to", json!({"position": playback.position})).is_err() {
             return;
         }
@@ -2182,7 +2225,7 @@ impl history_bar::Contents for BarSteps<'_> {
             };
             let sketch_state = matches!(kind, TimelineKind::Sketch).then(|| sketch_states.get(*id)).flatten();
             let res = results.get(&app.session.model, at, *id);
-            let rolled = i >= self.marker_view;
+            let rolled = if app.session.doc.history_component.is_some() { app.session.doc.rolled_back(at) } else { i >= self.marker_view };
             let transfer = || {
                 let doc = &app.session.doc;
                 doc.feature(*id).and_then(|f| transfer_tip(doc, &f.kind)).or_else(|| kept_tip(doc, *id))
@@ -3665,6 +3708,91 @@ mod tests {
         h.app.run("file.new", json!({})).unwrap();
         assert_eq!(h.app.tree.timeline_scope, crate::timeline_scope::Scope::Follow, "file.new");
         assert_eq!(h.app.tree.timeline_followed, None, "it follows the new design's own component");
+    }
+
+    #[test]
+    fn component_history_assembly_then_activate_b_and_edit_its_hole_keeps_c_d_e() {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.preferences.history_bar_groups = true;
+        h.app.run("view.history_layout", json!({"dock":"bottom"})).unwrap();
+        for (part, x) in [("A", 0), ("B", 30), ("C", 60), ("D", 90), ("E", 120)] {
+            h.app.run("component.activate", json!({"component":0})).unwrap();
+            h.app.run("component.create", json!({"name":part})).unwrap();
+            h.app.run("solid.box", json!({"corner":[x,0,0],"length":24,"width":44,"height":13,"operation":"new_body"})).unwrap();
+            h.app
+                .run("solid.hole", json!({"position":[x+12,12,13],"diameter":10,"direction":[0,0,-1],"depth":30,"name":format!("Hole {part}")}))
+                .unwrap();
+        }
+        h.app.run("component.activate", json!({"component":"A"})).unwrap();
+        h.settle();
+        h.step(&json!({"click":{"handle":"timeline-path:Global history"}})).unwrap();
+        h.settle();
+        let a = h.app.session.active_component;
+        assert_eq!(h.app.session.doc.history_component, Some(a));
+        assert!(h.app.session.doc.individual_history);
+        assert_eq!(crate::timeline_fold::component_view(&h.app).len(), 2);
+        h.app.run("component.activate", json!({"component":0})).unwrap();
+        h.settle();
+        assert!(super::assembly_overview(&h.app));
+        assert!(!super::panel_open(&h.app));
+        assert_eq!(crate::timeline_fold::component_view(&h.app).len(), 0);
+        h.app.run("component.activate", json!({"component":"B"})).unwrap();
+        h.settle();
+        let b = h.app.session.active_component;
+        assert_ne!(a, b);
+        assert_eq!(h.app.session.doc.history_component, Some(b));
+        assert_eq!(crate::timeline_fold::component_view(&h.app).len(), 2);
+        let hole = h.app.session.doc.find_feature("Hole B").unwrap().id;
+        h.app.edit_feature(hole);
+        h.settle();
+        assert_eq!(h.app.session.doc.marker, Some(3));
+        assert_eq!(h.app.session.model.state().bodies.len(), 5);
+        assert!(h.app.session.model.results[3].skipped);
+        assert!(h.app.session.model.results[4..].iter().all(|r| !r.skipped && r.error.is_none()));
+        crate::dialogs::cancel(&mut h.app);
+        h.settle();
+        assert_eq!(h.app.session.doc.marker, None);
+        assert_eq!(h.app.session.model.state().bodies.len(), 5);
+        h.step(&json!({"click":{"handle":"timeline-path:Local · B"}})).unwrap();
+        h.settle();
+        assert_eq!(h.app.session.doc.history_component, None);
+    }
+
+    #[test]
+    fn component_history_menu_keeps_the_other_box_during_feature_edit() {
+        use crate::context_menu::{self, Target};
+        fn switch(h: &mut Harness) {
+            let item = context_menu::items(&h.app, &Target::HistoryControls).into_iter().find(|i| i.id == "ui.historyScope").unwrap();
+            context_menu::run_item(&mut h.app, &item, egui::Pos2::ZERO);
+            h.settle();
+        }
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("view.history_layout", json!({"dock":"bottom"})).unwrap();
+        for (part, x) in [("Left", 0), ("Right", 20)] {
+            h.app.run("component.activate", json!({"component":0})).unwrap();
+            h.app.run("component.create", json!({"name":part})).unwrap();
+            h.app.run("solid.box", json!({"corner":[x,0,0],"length":10,"width":10,"height":10,"operation":"new_body"})).unwrap();
+        }
+        h.app.run("component.activate", json!({"component":"Left"})).unwrap();
+        let first = h.app.session.doc.features[0].id;
+        let second = h.app.session.doc.features[1].id;
+        switch(&mut h);
+        assert_eq!(h.app.session.doc.history_component, Some(h.app.session.active_component));
+        h.app.edit_feature(first);
+        h.settle();
+        assert_eq!(h.app.session.doc.marker, Some(0));
+        assert!(h.app.session.model.result(first).unwrap().skipped);
+        assert!(!h.app.session.model.result(second).unwrap().skipped);
+        assert_eq!(h.app.session.model.state().bodies.len(), 1);
+        crate::dialogs::cancel(&mut h.app);
+        h.settle();
+        assert_eq!(h.app.session.model.state().bodies.len(), 2);
+        switch(&mut h);
+        assert_eq!(h.app.session.doc.history_component, None);
+        h.app.run("timeline.roll_to", json!({"position":0})).unwrap();
+        assert!(h.app.session.model.state().bodies.is_empty());
     }
 
     /// While a component is active, the History controls step through the features the timeline

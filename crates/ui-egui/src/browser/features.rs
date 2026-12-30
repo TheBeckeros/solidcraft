@@ -119,7 +119,8 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
     if !compact && app.preferences.browser_hide_features_folder {
         return;
     }
-    let shown = shown_features(app, compact);
+    let shown =
+        if app.session.doc.history_component.is_some_and(|c| c != component) { app.session.doc.features.len() } else { shown_features(app, compact) };
     let has_features = match current_model(app) {
         Some(model) if compact => !model.history_features(&app.session, component).is_empty(),
         Some(model) => model.features.get(&component).is_some_and(|features| features.iter().any(|&index| index < shown)),
@@ -822,7 +823,7 @@ fn feature_row(
     let is_construction = feature.kind.is_construction();
     let sketch = crate::timeline::TimelineKind::of(&feature.kind).profile_sketch();
     // Behind the history marker or suppressed: not built, drawn faint as in the timeline.
-    let dim = feature.suppressed || app.session.doc.marker.is_some_and(|marker| index >= marker);
+    let dim = feature.suppressed || app.session.doc.rolled_back(index);
     // A feature picked by its geometry (a face or edge of it chosen in the view) shows as
     // selected in the tree, as NX marks the feature of a picked face; the session's selection
     // stays the face or edge.

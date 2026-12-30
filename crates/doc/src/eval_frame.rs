@@ -3184,9 +3184,9 @@ fn placed_steps<'a>(doc: &'a Document, vals: &BTreeMap<String, Value>, frame: Fe
 /// expressions, whether they evaluate or not. Active: after the frame, before the marker, not suppressed.
 pub(super) fn turn_steps(doc: &Document, frame: FeatureId) -> impl Iterator<Item = TurnStep<'_>> {
     let at = doc.feature_index(frame.0);
-    let end = doc.marker.unwrap_or(doc.features.len()).min(doc.features.len());
+    let end = doc.features.len();
     let after = at.map_or(end, |at| at.saturating_add(1));
-    doc.features.iter().take(end).skip(after).filter_map(move |f| match &f.kind {
+    doc.features.iter().enumerate().skip(after).filter(|(i, _)| !doc.rolled_back(*i)).filter_map(move |(_, f)| match &f.kind {
         FeatureKind::FrameMemberTurn { member, angle, move_across, move_up } if !f.suppressed && member.feature == frame => {
             Some(TurnStep { line: member.line.as_str(), angle, across: move_across.as_ref(), up: move_up.as_ref() })
         }

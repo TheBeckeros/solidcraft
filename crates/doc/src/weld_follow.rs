@@ -149,14 +149,14 @@ pub fn weld_workers() -> usize {
 /// saved. Returns each weld's status and bodies, in the order of `doc.welds`.
 pub fn follow_document(doc: &mut Document, state: &ModelState) -> Vec<DocumentWeld> {
     let parts: Vec<&ModelBody> = state.bodies.iter().collect();
-    let out = left_out(&doc.features, doc.marker);
+    let out = left_out(&doc.features, |i| doc.rolled_back(i));
     // several at a time: no weld reads another, and each is saved below in the design's order
     let found = solidcraft_kernel::map_on_threads(&doc.welds, weld_workers(), |record| {
         if record.settings.path.is_some() {
             return Ok((follow_floating(&record.settings, state), None));
         }
         // a part unfolded flat: hidden, never followed onto the flat (its picks stay for the refold)
-        match hidden_in_flat(&record.settings, &doc.features, doc.marker) {
+        match hidden_in_flat_features(&record.settings, doc.history_features()) {
             Some(why) => Err(WeldStatus::Suppressed(why)),
             None => Ok(follow(&record.settings, &parts)),
         }
@@ -203,9 +203,13 @@ pub fn follow_document(doc: &mut Document, state: &ModelState) -> Vec<DocumentWe
 // shortcut: an Unfold or Refold that names no body (the design's one sheet) is not followed; name
 // the body if such a design is welded
 pub fn hidden_in_flat(settings: &WeldSettings, features: &[Feature], marker: Option<usize>) -> Option<String> {
+    hidden_in_flat_features(settings, features.iter().take(marker.unwrap_or(features.len())))
+}
+
+fn hidden_in_flat_features<'a>(settings: &WeldSettings, features: impl Iterator<Item = &'a Feature>) -> Option<String> {
     let mut flat: BTreeMap<&str, &str> = BTreeMap::new();
-    for (i, f) in features.iter().enumerate() {
-        if f.suppressed || marker.is_some_and(|m| i >= m) {
+    for f in features {
+        if f.suppressed {
             continue;
         }
         if let FeatureKind::SheetUnfold { body: Some(body), refold, .. } = &f.kind {
@@ -226,8 +230,7 @@ pub fn hidden_in_flat(settings: &WeldSettings, features: &[Feature], marker: Opt
 
 /// The features `features` leaves out of its model, by id: each with why (suppressed, or rolled
 /// back by the timeline `marker`).
-fn left_out(features: &[Feature], marker: Option<usize>) -> BTreeMap<u64, (&Feature, &'static str)> {
-    let rolled_back = |i: usize| marker.is_some_and(|m| i >= m);
+fn left_out(features: &[Feature], rolled_back: impl Fn(usize) -> bool) -> BTreeMap<u64, (&Feature, &'static str)> {
     features
         .iter()
         .enumerate()

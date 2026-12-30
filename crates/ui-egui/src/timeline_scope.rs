@@ -59,6 +59,12 @@ fn exists(app: &SolveApp, component: u64) -> bool {
 
 /// The component whose features the bar shows; none for the whole design.
 pub(crate) fn shown(app: &SolveApp) -> Option<u64> {
+    if app.session.doc.individual_history {
+        return app.session.doc.history_component;
+    }
+    if let Some(owner) = app.session.doc.history_component {
+        return (app.tree.timeline_scope != Scope::All).then_some(owner);
+    }
     match app.tree.timeline_scope {
         Scope::Follow => focus(app),
         Scope::All => None,
@@ -180,7 +186,7 @@ pub(crate) fn follow(app: &mut SolveApp) {
     if app.tree.timeline_followed != Some(focus) {
         app.tree.timeline_followed = Some(focus);
         // The toggle's "All components" stays chosen (`components_toggle`).
-        if path || app.tree.timeline_scope != Scope::All {
+        if (path && app.session.doc.history_component.is_none()) || app.tree.timeline_scope != Scope::All {
             app.tree.timeline_scope = Scope::Follow;
         }
         if path && let Some(component) = focus {
@@ -219,6 +225,7 @@ pub(crate) fn enter(app: &mut SolveApp, component: u64) {
 /// One step of the path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    Mode(u64),
     All,
     /// Components left out between two steps; a click shows the innermost of them.
     More(u64),
@@ -266,6 +273,14 @@ fn steps(app: &SolveApp, shown: Option<u64>) -> Vec<Step> {
 /// Draws the path (without the bar's groups, the toggle) from `x` in the bar `r` and returns where
 /// the features start; in a design without components nothing is drawn.
 pub(crate) fn header(app: &mut SolveApp, ui: &mut egui::Ui, p: &Painter, x: f32, r: Rect) -> f32 {
+    let x = if let Some(owner) = app.session.doc.history_component.or_else(|| focus(app)) {
+        step_button(app, ui, p, x, r, Step::Mode(owner), shown(app)) + Tokens::get().space_8
+    } else {
+        x
+    };
+    if app.session.doc.individual_history {
+        return x;
+    }
     if !app.preferences.history_bar_groups {
         return components_toggle(app, ui, p, x, r);
     }
@@ -316,6 +331,8 @@ fn components_toggle(app: &mut SolveApp, ui: &mut egui::Ui, p: &Painter, x: f32,
 
 fn step_name(app: &SolveApp, step: Step) -> String {
     match step {
+        Step::Mode(owner) if app.session.doc.history_component.is_some() => tr!("ui.history_local", name = &crate::timeline_fold::name(app, owner)),
+        Step::Mode(_) => tr!("ui.history_global_mode").to_string(),
         Step::All => solidcraft_ui_text::tr_label("All components").to_string(),
         Step::More(_) => "\u{2026}".to_string(),
         Step::Component(c) => crate::timeline_fold::name(app, c),
@@ -327,11 +344,13 @@ fn step_name(app: &SolveApp, step: Step) -> String {
 fn step_button(app: &mut SolveApp, ui: &mut egui::Ui, p: &Painter, x: f32, r: Rect, step: Step, shown: Option<u64>) -> f32 {
     let t = Tokens::get();
     let current = match step {
+        Step::Mode(_) => app.session.doc.history_component.is_some(),
         Step::All => shown.is_none(),
         Step::Component(c) => shown == Some(c),
         Step::More(_) => false,
     };
     let name = step_name(app, step);
+    let clickable = !current || matches!(step, Step::Mode(_));
     let accent = crate::workspace::tab_accent(&t, &app.ui.tab);
     let galley = p.layout_no_wrap(name.clone(), egui::FontId::proportional(t.font_small), t.text_dim);
     let size = vec2(galley.size().x.min(STEP_MAX) + 2.0 * t.space_4, t.space_24);
@@ -350,8 +369,8 @@ fn step_button(app: &mut SolveApp, ui: &mut egui::Ui, p: &Painter, x: f32, r: Re
     let text_at = pos2(rect.left() + t.space_4, rect.center().y - galley.size().y / 2.0 - egui::galley_cap_ink_rise(p, &galley));
     p.with_clip_rect(rect.shrink2(vec2(t.space_4, 0.0)).intersect(p.clip_rect())).galley(text_at, galley, ink);
     let tip = step_tip(app, step, current);
-    let response = if current { response } else { response.on_hover_cursor(egui::CursorIcon::PointingHand) };
-    if response.backing_on_hover_text(tip).clicked() && !current {
+    let response = if clickable { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+    if response.backing_on_hover_text(tip).clicked() && clickable {
         show_step(app, step);
     }
     rect.right()
@@ -362,6 +381,15 @@ fn step_button(app: &mut SolveApp, ui: &mut egui::Ui, p: &Painter, x: f32, r: Re
 fn show_step(app: &mut SolveApp, step: Step) {
     let focus = focus(app);
     app.tree.timeline_scope = match step {
+        Step::Mode(owner) => {
+            select_history(app, if app.session.doc.history_component.is_some() { 0 } else { owner });
+            return;
+        }
+        Step::All if app.session.doc.history_component.is_some() => Scope::All,
+        Step::More(c) | Step::Component(c) if app.session.doc.history_component.is_some() => {
+            select_history(app, c);
+            return;
+        }
         Step::All if focus.is_none() => Scope::Follow,
         Step::All => Scope::All,
         Step::More(c) | Step::Component(c) if focus == Some(c) => Scope::Follow,
@@ -378,6 +406,7 @@ fn show_step(app: &mut SolveApp, step: Step) {
 
 fn step_key(step: Step) -> (u8, u64) {
     match step {
+        Step::Mode(c) => (3, c),
         Step::All => (0, 0),
         Step::More(c) => (1, c),
         Step::Component(c) => (2, c),
@@ -386,11 +415,35 @@ fn step_key(step: Step) -> (u8, u64) {
 
 fn step_tip(app: &SolveApp, step: Step, current: bool) -> String {
     match step {
+        Step::Mode(_) if current => tr!("ui.history_use_design").to_string(),
+        Step::Mode(c) => tr!("ui.history_use_component", name = &crate::timeline_fold::name(app, c)),
         Step::All if current && focus(app).is_none() => tr!("ui.history_scope_pick").to_string(),
         Step::All if current => tr!("ui.history_scope_all_shown").to_string(),
         Step::All => tr!("ui.history_scope_all").to_string(),
         Step::More(c) => path_to(app, c).iter().map(|c| crate::timeline_fold::name(app, *c)).collect::<Vec<_>>().join(" \u{203a} "),
         Step::Component(c) if current => tr!("ui.history_scope_shown", name = &crate::timeline_fold::name(app, c)),
         Step::Component(c) => tr!("ui.history_scope_show", name = &crate::timeline_fold::name(app, c)),
+    }
+}
+
+/// Changing history restores a parked marker and can require a full model rebuild.
+pub(crate) fn select_history(app: &mut SolveApp, owner: u64) {
+    if app.close_editor_for_history().is_err() {
+        return;
+    }
+    if owner != 0 && app.session.active_component != owner && app.run("component.activate", serde_json::json!({"component":owner})).is_err() {
+        return;
+    }
+    if owner != 0 && app.session.doc.history_component == Some(owner) {
+        app.tree.timeline_scope = Scope::Follow;
+        return;
+    }
+    let params = if owner == 0 && !app.session.doc.individual_history {
+        serde_json::json!({"history_component": 0})
+    } else {
+        serde_json::json!({"individual_history": owner != 0})
+    };
+    if app.run_heavy("timeline.roll_to", params).is_ok() {
+        app.tree.timeline_scope = if owner == 0 { Scope::All } else { Scope::Follow };
     }
 }
